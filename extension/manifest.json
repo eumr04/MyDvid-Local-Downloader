@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "MyDvid Local Downloader",
+  "version": "1.1.0",
+  "description": "100% local, zero-telemetry HLS/DASH and platform video downloader powered by yt-dlp & FFmpeg.",
+  "minimum_chrome_version": "114",
+  "permissions": [
+    "webRequest",
+    "cookies",
+    "storage",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "notifications",
+    "alarms"
+  ],
+  "host_permissions": [
+    "*://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MyDvid Local Downloader",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxjH6DcXcG76H2EspavBTivMmvj+ZbbKuzxXKppsCPLZjAx4VJVJeKDFu97Ro2Z/8zP/pGlZuytByKACEIkMt/1pkhTFdgocHFG9/+1YVy65Bwx3Wca4OTzYe3VEOIIWneaZjE5+FbtjkHcPATG+l+KZx6QVOpYYzANxioZykkD9OIwsal7FtHOplTYlp3UV4O/avN2yZEISGBEABwlAnD1LHFB6cowzxqAhEADXOZ9bAcuAllCScAXqz0xrKO3stDJdZwv+IYWLPfyXXxmj/R7GJHCtC54hy+zQICaSbvvbJM/AOlJq9gK6kfbLrgxodXi9wb9QlUSPHXjF24biUyQIDAQAB"
+}

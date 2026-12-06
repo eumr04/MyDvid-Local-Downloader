@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MyDvid Local Downloader</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <span class="brand-dot" id="hostStatusDot" title="Checking local Native Host..."></span>
+      <span class="brand-title">MyDvid</span>
+      <span class="brand-tag">LOCAL</span>
+      <button id="openFolderBtn" class="header-icon-btn" type="button" title="Open Downloads Folder" aria-label="Open Downloads Folder">&#128194;</button>
+      <button id="settingsToggleBtn" class="header-icon-btn" type="button" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="settingsPanel">&#9881;</button>
+    </div>
+    <div class="header-actions">
+      <button id="clearStreamsBtn" class="ghost-btn" type="button" title="Clear captured streams for this tab" hidden>Clear</button>
+    </div>
+  </header>
+
+  <!-- Slide-down Settings Drawer (toggled via Settings Gear ⚙) -->
+  <section id="settingsPanel" class="settings-panel" hidden>
+    <div class="settings-header">
+      <span class="settings-title">Settings</span>
+      <button id="closeSettingsBtn" class="ghost-btn settings-close-btn" type="button" title="Close Settings">&times;</button>
+    </div>
+
+    <div class="settings-body">
+      <!-- 1. Download Folder -->
+      <div class="setting-block">
+        <div class="setting-label-row">
+          <span class="setting-label">Download Folder</span>
+          <div class="folder-actions">
+            <button id="browseFolderBtn" class="mini-btn primary-mini-btn" type="button">Browse...</button>
+            <button id="resetFolderBtn" class="mini-btn" type="button">Reset</button>
+          </div>
+        </div>
+        <div id="downloadDirDisplay" class="folder-path" title="%USERPROFILE%\Downloads\Videos">%USERPROFILE%\Downloads\Videos</div>
+      </div>
+
+      <!-- 2. After Download Completes -->
+      <div class="setting-row">
+        <div class="setting-text">
+          <span class="setting-label">After Download Completes</span>
+          <span class="setting-sub">Open folder &amp; highlight file</span>
+        </div>
+        <label class="switch" title="Reveal and highlight the finished file in Windows Explorer">
+          <input type="checkbox" id="openFolderOnFinishCheckbox" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <!-- 3. Default Quality -->
+      <div class="setting-row">
+        <label for="defaultQualitySelect" class="setting-label">Default Quality</label>
+        <select id="defaultQualitySelect" class="select-input setting-select">
+          <option value="best" selected>Auto-Best</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="480p">480p</option>
+          <option value="mp3">Audio Only (M4A/MP3)</option>
+        </select>
+      </div>
+
+      <!-- 4. Concurrent Fragments (Threads) -->
+      <div class="setting-row">
+        <label for="threadsSelect" class="setting-label">Concurrent Fragments (Threads)</label>
+        <select id="threadsSelect" class="select-input setting-select threads-select">
+          <option value="4">4</option>
+          <option value="8" selected>8 (Default)</option>
+          <option value="12">12</option>
+          <option value="16">16</option>
+        </select>
+      </div>
+
+      <!-- 5. Send Browser Cookies -->
+      <div class="setting-row">
+        <div class="setting-text">
+          <span class="setting-label">Send Browser Cookies</span>
+          <span class="setting-sub">Ephemeral local cookiejar for protected videos</span>
+        </div>
+        <label class="switch" title="Send domain-scoped browser cookies to yt-dlp">
+          <input type="checkbox" id="sendCookiesCheckbox" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <!-- 6. Engine & Tools -->
+      <div class="tools-card">
+        <div class="tools-card-header">
+          <span class="tools-card-title">ENGINE &amp; TOOLS</span>
+        </div>
+        <div class="tools-rows">
+          <div class="tool-row">
+            <div class="tool-name-group">
+              <span class="tool-dot" id="ytDlpStatusDot"></span>
+              <span class="tool-name">yt-dlp</span>
+            </div>
+            <span class="tool-version-pill" id="ytDlpVersionPill">Checking...</span>
+          </div>
+          <div class="tool-row">
+            <div class="tool-name-group">
+              <span class="tool-dot" id="ffmpegStatusDot"></span>
+              <span class="tool-name">FFmpeg</span>
+            </div>
+            <span class="tool-version-pill" id="ffmpegVersionPill">Checking...</span>
+          </div>
+        </div>
+        <button id="updateToolsBtn" type="button" class="secondary-btn tools-update-btn">
+          <span class="tools-refresh-icon" id="updateToolsIcon">&#8635;</span>
+          <span id="updateToolsBtnText">Check &amp; Update Tools</span>
+        </button>
+        <div id="toolsStatusText" class="tools-status-text" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Uncluttered Quick Quality Bar -->
+  <section id="controlsBar" class="controls-bar">
+    <div class="control-group">
+      <label for="qualitySelect" class="control-label">Quality</label>
+      <select id="qualitySelect" class="select-input">
+        <option value="best" selected>Auto-Best (Up to 4K MP4)</option>
+        <option value="1080p">1080p HD (MP4)</option>
+        <option value="720p">720p Compact (MP4)</option>
+        <option value="480p">480p (MP4)</option>
+        <option value="mp3">Audio Only (M4A/MP3)</option>
+      </select>
+      <button id="probeQualitiesBtn" class="icon-btn" type="button" title="Sync exact available site resolutions via yt-dlp">&#8635;</button>
+    </div>
+  </section>
+
+  <main id="mainContent" class="main-content">
+    <!-- Companion App Onboarding Card (shown ONLY when com.mydvid.host is unreachable) -->
+    <section id="onboardingSection" class="card onboarding-card" style="display: none;" hidden>
+      <div class="card-header">
+        <span class="mode-badge mode-onboarding">SETUP REQUIRED</span>
+        <span class="host-label">com.mydvid.host</span>
+      </div>
+      <h2 class="onboarding-title">Companion App Required</h2>
+      <p class="onboarding-desc">
+        MyDvid runs 100% locally on your PC and needs the lightweight Windows companion host.
+      </p>
+      <ol class="onboarding-steps">
+        <li>Download &amp; extract the <strong>MyDvid Companion</strong> package.</li>
+        <li>Double-click <code>setup.bat</code> to install dependencies (<code>yt-dlp</code>, <code>FFmpeg</code>, <code>Python</code>) and register the host.</li>
+        <li>Click <strong>Retry Connection</strong> below.</li>
+      </ol>
+      <div class="onboarding-actions">
+        <button id="downloadCompanionBtn" type="button" class="primary-btn">
+          <span>&#8599;</span>
+          <span>Download Companion App</span>
+        </button>
+        <button id="retryConnectionBtn" type="button" class="secondary-btn">
+          <span>&#8635;</span>
+          <span id="retryConnectionBtnText">Retry Connection</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Active Downloader Controls & Streams View -->
+    <div id="downloaderView" class="downloader-view">
+      <!-- Active Downloads Section (auto-hidden when 0 jobs) -->
+      <section id="activeDownloadsSection" class="active-downloads-section" hidden>
+        <div class="section-heading section-heading-downloads">
+          <span class="option-heading-label">ACTIVE DOWNLOADS</span>
+          <span class="downloads-count" id="activeDownloadsCount">0</span>
+        </div>
+        <div id="activeDownloadsList" class="active-downloads-list"></div>
+      </section>
+
+      <!-- Option 1: Sniffed HLS / DASH Streams (auto-hidden when 0 verified streams) -->
+      <section id="streamsSection" class="streams-section" hidden>
+        <div class="section-heading section-heading-option1">
+          <span class="option-heading-label" id="streamsHeadingText">OPTION 1 &middot; DETECTED STREAMS</span>
+          <span class="stream-count" id="streamCountBadge">0</span>
+        </div>
+        <div id="streamsList" class="streams-list"></div>
+      </section>
+
+      <!-- Option 2: Always-Visible Page URL Extractor -->
+      <section id="extractorSection" class="card extractor-card" hidden>
+        <div class="card-header">
+          <span class="mode-badge mode-extractor" id="platformBadge">PAGE EXTRACTOR</span>
+          <span class="host-label" id="pageHostLabel"></span>
+        </div>
+        <div class="page-title" id="pageTitleLabel">Loading active tab...</div>
+        <div class="policy-notice" id="policyNotice" hidden></div>
+        <div class="feed-warning" id="feedWarning" hidden></div>
+        <button id="downloadPageBtn" type="button" class="extractor-btn">
+          <span class="btn-icon">&#8595;</span>
+          <span id="downloadPageBtnText">Download Page Video</span>
+        </button>
+      </section>
+
+      <!-- Unsupported Browser Internal Tab State -->
+      <section id="unsupportedSection" class="empty-state" hidden>
+        <p class="empty-title">Internal Browser Page</p>
+        <p class="empty-sub">Open an HTTP/HTTPS video page or course lecture to capture streams.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer id="statusBanner" class="status-banner" hidden></footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

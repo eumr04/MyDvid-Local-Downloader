@@ -1,0 +1,17 @@
+{
+  "host_name": "com.mydvid.host",
+  "download_dir": "%USERPROFILE%\\Downloads\\Videos",
+  "staging_dir": "%LOCALAPPDATA%\\MyDvidExt\\staging",
+  "open_folder_on_finish": true,
+  "concurrent_fragments": 8,
+  "prefer_windows_terminal": true,
+  "auto_close_seconds_on_success": 3,
+  "output_template": "%(title).120B [%(id)s].%(ext)s",
+  "binaries": {
+    "yt_dlp": "",
+    "ffmpeg": "",
+    "deno": "",
+    "node": "",
+    "wt": ""
+  }
+}

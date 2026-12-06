@@ -1,0 +1,28 @@
+# Machine-generated Native Messaging host files (created locally by setup.bat / install.ps1)
+native_host/com.mydvid.host.json
+native_host/host.bat
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Private keys & certificates
+*.pem
+*.key
+
+# Ephemeral cookies & job artifacts
+cookies.txt
+**/cookies.txt
+
+# Temporary verification & diagnostic scripts
+verify_*
+test_*.py
+diag_reg.py
+
+# OS / Editor metadata
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
