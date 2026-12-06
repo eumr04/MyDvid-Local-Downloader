@@ -1,10 +1,16 @@
-﻿import { IS_CWS_BUILD, CWS_YOUTUBE_POLICY_NOTICE, isYouTubeDomainUrl } from "./config.js";
+import { IS_CWS_BUILD, CWS_YOUTUBE_POLICY_NOTICE, isYouTubeDomainUrl } from "./config.js";
 
 // Configurable URL opened by the "Download Companion App" onboarding button.
 // Change this constant if hosting your Companion App release zip on a custom URL.
 const COMPANION_DOWNLOAD_URL = "https://github.com/eumr04/MyDvid-Local-Downloader/releases/latest";
+const GITHUB_UPDATE_REPO = "eumr04/MyDvid-Local-Downloader";
+const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_UPDATE_REPO}/releases/latest`;
+const GITHUB_RAW_MANIFEST_URL = `https://raw.githubusercontent.com/${GITHUB_UPDATE_REPO}/main/extension/manifest.json`;
+const GITHUB_MAIN_ZIP_URL = `https://github.com/${GITHUB_UPDATE_REPO}/archive/refs/heads/main.zip`;
 
 const SETTINGS_STORAGE_KEY = "mydvidSettings";
+const LAST_UPDATE_CHECK_STORAGE_KEY = "mydvid_last_update_check_ts";
+const UPDATE_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const PROBE_CACHE_PREFIX = "probe_cache_";
 const PROBE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_DOWNLOAD_DIR_LABEL = "%USERPROFILE%\\Downloads\\Videos";
@@ -50,6 +56,10 @@ const els = {
   updateToolsBtn: document.getElementById("updateToolsBtn"),
   updateToolsBtnText: document.getElementById("updateToolsBtnText"),
   toolsStatusText: document.getElementById("toolsStatusText"),
+  extVersionPill: document.getElementById("extVersionPill"),
+  extUpdateStatusText: document.getElementById("extUpdateStatusText"),
+  checkExtUpdateBtn: document.getElementById("checkExtUpdateBtn"),
+  checkExtUpdateBtnText: document.getElementById("checkExtUpdateBtnText"),
   controlsBar: document.getElementById("controlsBar"),
   qualitySelect: document.getElementById("qualitySelect"),
   probeQualitiesBtn: document.getElementById("probeQualitiesBtn"),
@@ -628,6 +638,205 @@ async function handleUpdateTools() {
     els.updateToolsBtn.classList.remove("is-updating");
     els.updateToolsBtnText.textContent = "Check & Update Tools";
   }
+}
+
+let pendingExtUpdate = null;
+let extUpdateBusy = false;
+
+function getLocalExtensionVersion() {
+  try {
+    const manifest = chrome.runtime.getManifest();
+    return String((manifest && manifest.version) || "0.0.0").replace(/^v/i, "").trim() || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function parseSemverParts(raw) {
+  const cleaned = String(raw || "").trim().replace(/^v/i, "").split(/[-+]/)[0];
+  if (!/^\d+(?:\.\d+)*$/.test(cleaned)) return null;
+  return cleaned.split(".").map((n) => parseInt(n, 10));
+}
+
+function compareSemver(remote, local) {
+  const rParts = parseSemverParts(remote);
+  const lParts = parseSemverParts(local);
+  if (!rParts || !lParts) return 0;
+  const len = Math.max(rParts.length, lParts.length);
+  for (let i = 0; i < len; i++) {
+    const r = rParts[i] || 0;
+    const l = lParts[i] || 0;
+    if (r > l) return 1;
+    if (r < l) return -1;
+  }
+  return 0;
+}
+
+function setExtUpdateStatus(text, kind = "") {
+  if (!els.extUpdateStatusText) return;
+  els.extUpdateStatusText.textContent = text;
+  els.extUpdateStatusText.className = kind ? `tools-status-text ${kind}` : "tools-status-text";
+}
+
+function initExtensionUpdateUI() {
+  const localVer = getLocalExtensionVersion();
+  if (els.extVersionPill) {
+    els.extVersionPill.textContent = `v${localVer}`;
+    els.extVersionPill.title = `Installed version v${localVer}`;
+  }
+  pendingExtUpdate = null;
+  setExtUpdateStatus("Ready to check");
+  if (els.checkExtUpdateBtnText) {
+    els.checkExtUpdateBtnText.textContent = "Check for Updates";
+  }
+}
+
+async function checkExtensionUpdate() {
+  if (extUpdateBusy) return;
+  extUpdateBusy = true;
+  pendingExtUpdate = null;
+  els.checkExtUpdateBtn.disabled = true;
+  els.checkExtUpdateBtn.classList.add("is-checking");
+  els.checkExtUpdateBtnText.textContent = "Checking...";
+  setExtUpdateStatus("Checking...", "info");
+
+  try {
+    await chrome.storage.local.set({ [LAST_UPDATE_CHECK_STORAGE_KEY]: Date.now() });
+  } catch {
+    // Ignore storage errors
+  }
+
+  const localVer = getLocalExtensionVersion();
+  let remoteVersion = "";
+  let zipUrl = "";
+  let apiFailure = "";
+
+  try {
+    try {
+      const apiRes = await fetch(GITHUB_RELEASES_API_URL, {
+        cache: "no-store",
+        headers: { Accept: "application/vnd.github+json" }
+      });
+      if (apiRes.ok) {
+        const release = await apiRes.json();
+        const tag = String((release && release.tag_name) || "").replace(/^v/i, "").trim();
+        if (tag) {
+          remoteVersion = tag;
+          const assets = Array.isArray(release.assets) ? release.assets : [];
+          const zipAsset = assets.find(
+            (a) =>
+              a &&
+              typeof a.browser_download_url === "string" &&
+              a.browser_download_url.toLowerCase().endsWith(".zip")
+          );
+          zipUrl = (zipAsset && zipAsset.browser_download_url) || release.zipball_url || "";
+        } else {
+          apiFailure = "Latest release missing tag_name.";
+        }
+      } else {
+        apiFailure = `GitHub API HTTP ${apiRes.status}`;
+      }
+    } catch (err) {
+      apiFailure = (err && err.message) || "GitHub API unreachable";
+    }
+
+    if (!remoteVersion || !zipUrl) {
+      const rawRes = await fetch(`${GITHUB_RAW_MANIFEST_URL}?t=${Date.now()}`, { cache: "no-store" });
+      if (!rawRes.ok) {
+        throw new Error(
+          apiFailure ? `${apiFailure}; fallback HTTP ${rawRes.status}` : `Fallback HTTP ${rawRes.status}`
+        );
+      }
+      const manifestData = await rawRes.json();
+      const fallbackVer = String((manifestData && manifestData.version) || "").replace(/^v/i, "").trim();
+      if (!fallbackVer) {
+        throw new Error("Remote manifest.json missing version.");
+      }
+      remoteVersion = fallbackVer;
+      zipUrl = GITHUB_MAIN_ZIP_URL;
+    }
+
+    if (compareSemver(remoteVersion, localVer) > 0) {
+      pendingExtUpdate = { version: remoteVersion, zipUrl };
+      setExtUpdateStatus(`Update available: v${remoteVersion}`, "info");
+      els.checkExtUpdateBtnText.textContent = "Install Update";
+    } else {
+      pendingExtUpdate = null;
+      setExtUpdateStatus(`Up to date (v${localVer})`, "success");
+      els.checkExtUpdateBtnText.textContent = "Check for Updates";
+    }
+  } catch (err) {
+    pendingExtUpdate = null;
+    setExtUpdateStatus(`Check failed: ${(err && err.message) || String(err)}`, "error");
+    els.checkExtUpdateBtnText.textContent = "Check for Updates";
+  } finally {
+    extUpdateBusy = false;
+    els.checkExtUpdateBtn.disabled = false;
+    els.checkExtUpdateBtn.classList.remove("is-checking");
+  }
+}
+
+async function installExtensionUpdate() {
+  if (extUpdateBusy || !pendingExtUpdate) return;
+  extUpdateBusy = true;
+  els.checkExtUpdateBtn.disabled = true;
+  els.checkExtUpdateBtn.classList.add("is-checking");
+  els.checkExtUpdateBtnText.textContent = "Installing...";
+  setExtUpdateStatus("Downloading & installing update...", "info");
+
+  let reloading = false;
+  try {
+    const res = await sendNativeHostDirect({
+      action: "self_update",
+      zip_url: pendingExtUpdate.zipUrl
+    });
+
+    if (res && res.ok) {
+      reloading = true;
+      setExtUpdateStatus("Update installed! Reloading...", "success");
+      els.checkExtUpdateBtnText.textContent = "Reloading...";
+      setTimeout(() => {
+        chrome.runtime.reload();
+      }, 1000);
+      return;
+    }
+
+    setExtUpdateStatus(`Install failed: ${(res && res.error) || "Unknown error"}`, "error");
+    els.checkExtUpdateBtnText.textContent = "Install Update";
+  } catch (err) {
+    setExtUpdateStatus(`Install error: ${(err && err.message) || String(err)}`, "error");
+    els.checkExtUpdateBtnText.textContent = "Install Update";
+  } finally {
+    if (!reloading) {
+      extUpdateBusy = false;
+      els.checkExtUpdateBtn.disabled = false;
+      els.checkExtUpdateBtn.classList.remove("is-checking");
+    }
+  }
+}
+
+async function handleExtUpdateClick() {
+  if (pendingExtUpdate) {
+    await installExtensionUpdate();
+  } else {
+    await checkExtensionUpdate();
+  }
+}
+
+async function maybeAutoCheckExtensionUpdate() {
+  if (extUpdateBusy || pendingExtUpdate) return;
+  try {
+    const stored = await chrome.storage.local.get(LAST_UPDATE_CHECK_STORAGE_KEY);
+    const lastTs = stored && stored[LAST_UPDATE_CHECK_STORAGE_KEY];
+    if (typeof lastTs === "number" && Number.isFinite(lastTs) && (Date.now() - lastTs) < UPDATE_CHECK_COOLDOWN_MS) {
+      return;
+    }
+    if (extUpdateBusy || pendingExtUpdate) return;
+    await chrome.storage.local.set({ [LAST_UPDATE_CHECK_STORAGE_KEY]: Date.now() });
+  } catch {
+    // Proceed with check if storage read/write is unavailable
+  }
+  await checkExtensionUpdate();
 }
 
 const TRANSIENT_QUERY_PARAMS = new Set([
@@ -1476,10 +1685,17 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
 async function initPopup() {
   await loadStoredSettings();
   populateQualityOptions([]);
+  initExtensionUpdateUI();
 
   // Header & Settings drawer event listeners
   els.openFolderBtn.addEventListener("click", handleOpenDownloadsFolder);
-  els.settingsToggleBtn.addEventListener("click", () => setSettingsOpen(!settingsOpen));
+  els.settingsToggleBtn.addEventListener("click", () => {
+    const opening = !settingsOpen;
+    setSettingsOpen(opening);
+    if (opening && settingsOpen) {
+      void maybeAutoCheckExtensionUpdate();
+    }
+  });
   els.closeSettingsBtn.addEventListener("click", () => setSettingsOpen(false));
   els.browseFolderBtn.addEventListener("click", handleBrowseDownloadFolder);
   els.resetFolderBtn.addEventListener("click", handleResetDownloadFolder);
@@ -1488,6 +1704,7 @@ async function initPopup() {
   els.threadsSelect.addEventListener("change", handleThreadsChange);
   els.sendCookiesCheckbox.addEventListener("change", handleSendCookiesToggle);
   els.updateToolsBtn.addEventListener("click", handleUpdateTools);
+  els.checkExtUpdateBtn.addEventListener("click", handleExtUpdateClick);
 
   // Onboarding action buttons
   els.downloadCompanionBtn.addEventListener("click", () => {

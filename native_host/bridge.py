@@ -25,9 +25,12 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
+import urllib.request
 import uuid
+import zipfile
 from typing import Any, BinaryIO
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1254,6 +1257,179 @@ def handle_update_tools(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+DEFAULT_SELF_UPDATE_ZIP_URL = "https://github.com/eumr04/MyDvid-Local-Downloader/archive/refs/heads/main.zip"
+PRESERVED_UPDATE_PATHS = {
+    "native_host/config.json",
+    "native_host/host.bat",
+    "native_host/com.mydvid.host.json",
+}
+
+
+def _find_update_archive_root(extract_dir: str) -> str | None:
+    def _has_required_dirs(path: str) -> bool:
+        return (
+            os.path.isdir(os.path.join(path, "extension"))
+            and os.path.isdir(os.path.join(path, "native_host"))
+        )
+
+    if _has_required_dirs(extract_dir):
+        return extract_dir
+
+    try:
+        entries = sorted(os.scandir(extract_dir), key=lambda e: e.name)
+    except OSError:
+        entries = []
+
+    for entry in entries:
+        if entry.is_dir(follow_symlinks=False) and _has_required_dirs(entry.path):
+            return entry.path
+
+    base_depth = extract_dir.rstrip(os.sep).count(os.sep)
+    for root, dirnames, _ in os.walk(extract_dir):
+        depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if depth >= 2:
+            dirnames[:] = []
+            continue
+        if _has_required_dirs(root):
+            return root
+    return None
+
+
+def _safe_extract_zip(zip_path: str, extract_dir: str) -> None:
+    abs_extract = os.path.abspath(extract_dir)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            member_name = member.filename
+            if not member_name or member_name.startswith(("/", "\\")):
+                raise ValueError(f"Unsafe archive entry: {member_name!r}")
+            target_path = os.path.abspath(os.path.join(abs_extract, member_name))
+            if target_path != abs_extract and not target_path.startswith(abs_extract + os.sep):
+                raise ValueError(f"Path traversal in archive entry: {member_name!r}")
+            zf.extract(member, abs_extract)
+
+
+def apply_update_from_zip(zip_path: str, install_root: str, extract_parent_dir: str | None = None) -> dict[str, Any]:
+    """
+    Extract zip_path into a temporary extract folder, validate that the archive
+    contains extension/ and native_host/ (with extension/manifest.json), and
+    atomically copy updated files into install_root while preserving local bindings.
+    """
+    own_tmp = extract_parent_dir is None
+    work_dir = extract_parent_dir or tempfile.mkdtemp(prefix="mydvid_extract_")
+    extract_dir = os.path.join(work_dir, "extracted")
+    os.makedirs(extract_dir, exist_ok=True)
+
+    try:
+        try:
+            _safe_extract_zip(zip_path, extract_dir)
+        except Exception:
+            return {"ok": False, "error": "Invalid update archive structure"}
+
+        archive_root = _find_update_archive_root(extract_dir)
+        if not archive_root:
+            return {"ok": False, "error": "Invalid update archive structure"}
+
+        manifest_src = os.path.join(archive_root, "extension", "manifest.json")
+        if not os.path.isfile(manifest_src):
+            return {"ok": False, "error": "Invalid update archive structure"}
+
+        try:
+            with open(manifest_src, "r", encoding="utf-8") as mf:
+                manifest_obj = json.load(mf)
+            if not isinstance(manifest_obj, dict) or not str(manifest_obj.get("version") or "").strip():
+                return {"ok": False, "error": "Invalid update archive structure"}
+        except Exception:
+            return {"ok": False, "error": "Invalid update archive structure"}
+
+        abs_install = os.path.abspath(install_root)
+        for root, dirnames, filenames in os.walk(archive_root):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__" and d != ".git"]
+            for fname in filenames:
+                src_file = os.path.join(root, fname)
+                rel_path = os.path.relpath(src_file, archive_root)
+                rel_posix = rel_path.replace("\\", "/").lower()
+                if rel_posix in PRESERVED_UPDATE_PATHS:
+                    continue
+
+                dest_file = os.path.join(abs_install, rel_path)
+                dest_dir = os.path.dirname(dest_file)
+                os.makedirs(dest_dir, exist_ok=True)
+                tmp_dest = f"{dest_file}.{uuid.uuid4().hex}.upd.tmp"
+                try:
+                    shutil.copyfile(src_file, tmp_dest)
+                    os.replace(tmp_dest, dest_file)
+                except Exception:
+                    _safe_unlink(tmp_dest)
+                    raise
+
+        pycache_dir = os.path.join(abs_install, "native_host", "__pycache__")
+        if os.path.isdir(pycache_dir):
+            try:
+                for entry in os.scandir(pycache_dir):
+                    if entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".pyc"):
+                        try:
+                            os.remove(entry.path)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+        installed_manifest = os.path.join(abs_install, "extension", "manifest.json")
+        new_version = str(manifest_obj.get("version") or "").strip()
+        try:
+            with open(installed_manifest, "r", encoding="utf-8") as imf:
+                loaded = json.load(imf)
+                if isinstance(loaded, dict) and loaded.get("version"):
+                    new_version = str(loaded["version"]).strip()
+        except Exception:
+            pass
+
+        return {"ok": True, "version": new_version}
+    finally:
+        if own_tmp:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def handle_self_update(msg: dict[str, Any]) -> dict[str, Any]:
+    raw_url = msg.get("zip_url") if "zip_url" in msg else msg.get("zipUrl")
+    zip_url = str(raw_url or "").strip() or DEFAULT_SELF_UPDATE_ZIP_URL
+
+    try:
+        zip_url = validate_http_url(zip_url, allow_empty=False)
+        parsed = urllib.parse.urlsplit(zip_url)
+        host_lower = (parsed.hostname or "").lower()
+        if parsed.scheme.lower() != "https" or not (
+            host_lower == "github.com"
+            or host_lower.endswith(".github.com")
+            or host_lower.endswith(".githubusercontent.com")
+        ):
+            return {"ok": False, "error": "Update URL must point to a trusted GitHub HTTPS host."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    install_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tmp_root = tempfile.mkdtemp(prefix="mydvid_upd_")
+    zip_path = os.path.join(tmp_root, "update.zip")
+
+    try:
+        req = urllib.request.Request(zip_url, headers={"User-Agent": "MyDvid-Updater"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            with open(zip_path, "wb") as out_f:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+
+        result = apply_update_from_zip(zip_path, install_root, extract_parent_dir=tmp_root)
+    except Exception as exc:
+        result = {"ok": False, "error": f"Update failed: {str(exc)[:220]}"}
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Request Dispatch
 # ---------------------------------------------------------------------------
@@ -1299,6 +1475,9 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
 
     if action == "update_tools":
         return handle_update_tools(cfg)
+
+    if action == "self_update":
+        return handle_self_update(msg)
 
     if action == "get_jobs":
         return handle_get_jobs()

@@ -421,18 +421,47 @@ function classifyManifestUrl(rawUrl) {
   };
 }
 
-const STREAM_ROLE_RANK = { master: 0, stream: 1, variant: 2, audio: 3 };
+function isMasterManifestFilename(rawUrl) {
+  try {
+    const pathname = new URL(rawUrl).pathname.toLowerCase();
+    const fileName = pathname.split("/").pop() || "";
+    return fileName === "playlist.m3u8" || fileName === "master.m3u8";
+  } catch {
+    const clean = String(rawUrl || "").split(/[?#]/)[0].toLowerCase();
+    const fileName = clean.split("/").pop() || "";
+    return fileName === "playlist.m3u8" || fileName === "master.m3u8";
+  }
+}
+
+function isMasterPlaylistStream(s) {
+  if (!s) return false;
+  if (isMasterManifestFilename(s.url)) return true;
+  if (Array.isArray(s.availableHeights) && s.availableHeights.length > 1) return true;
+  return s.role === "master";
+}
+
+function getStreamSortHeight(s) {
+  if (!s) return 0;
+  if (Array.isArray(s.availableHeights) && s.availableHeights.length > 0) {
+    const h = parseInt(s.availableHeights[0], 10);
+    if (Number.isFinite(h) && h > 0) return h;
+  }
+  return hintToNumericHeight(s.resolutionHint) || 0;
+}
+
+function getStreamCategoryRank(s) {
+  if (isMasterPlaylistStream(s)) return 0;
+  if (s && s.role === "audio") return 2;
+  return 1;
+}
 
 function sortTabStreams(streams) {
   streams.sort((a, b) => {
-    const rDiff = (STREAM_ROLE_RANK[a.role] ?? 2) - (STREAM_ROLE_RANK[b.role] ?? 2);
-    if (rDiff !== 0) return rDiff;
-    if (a.role === "variant" && b.role === "variant") {
-      const hA = hintToNumericHeight(a.resolutionHint) || 0;
-      const hB = hintToNumericHeight(b.resolutionHint) || 0;
-      if (hB !== hA) return hB - hA;
-    }
-    return b.capturedAt - a.capturedAt;
+    const rankDiff = getStreamCategoryRank(a) - getStreamCategoryRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const hDiff = getStreamSortHeight(b) - getStreamSortHeight(a);
+    if (hDiff !== 0) return hDiff;
+    return (b.capturedAt || 0) - (a.capturedAt || 0);
   });
 }
 
@@ -595,7 +624,8 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 
           const existingIdx = tabData.streams.findIndex((s) => s.dedupKey === dedupKey);
           const existing = existingIdx >= 0 ? tabData.streams[existingIdx] : null;
-          const fallbackRole = meta.protocol === "DASH" ? "master" : "stream";
+          const fallbackRole =
+            meta.protocol === "DASH" || isMasterManifestFilename(details.url) ? "master" : "stream";
 
           const entry = {
             id: entryId,

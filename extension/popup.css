@@ -161,6 +161,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: 530px;
+  overflow-y: auto;
   animation: slideDown 0.14s ease-out;
 }
 
@@ -461,6 +463,15 @@ body {
 
 .tools-status-text.info {
   color: #93c5fd;
+}
+
+.ext-update-btn {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.ext-update-btn.is-checking .tools-refresh-icon {
+  animation: spin360 0.8s linear infinite;
 }
 
 /* Quick Quality Controls Bar */
@@ -847,8 +858,10 @@ body {
 }
 
 .mode-master {
-  background: var(--accent-subtle);
-  color: var(--accent);
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.16);
 }
 
 .mode-variant {
