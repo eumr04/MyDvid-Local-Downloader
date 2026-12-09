@@ -2,6 +2,11 @@
 
 All notable changes to **MyDvid Local Downloader** are documented in this file.
 
+## [1.2.1] - 2026-12-10
+
+### Changed
+- **Live-Updating Custom Quality Dropdown (`#qualityDropdown`):** Replaced the native `<select>` quality control in the popup with a custom HTML/CSS/JS listbox dropdown that updates available resolutions live in real time while open as background probing completes, includes an inline `"Syncing available qualities..."` status header during active probes, and supports full keyboard navigation (`ArrowUp`, `ArrowDown`, `Enter`, `Space`, `Escape`, plus click-outside to close).
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

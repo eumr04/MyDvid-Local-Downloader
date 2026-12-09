@@ -63,7 +63,10 @@ const els = {
   checkExtUpdateBtn: document.getElementById("checkExtUpdateBtn"),
   checkExtUpdateBtnText: document.getElementById("checkExtUpdateBtnText"),
   controlsBar: document.getElementById("controlsBar"),
-  qualitySelect: document.getElementById("qualitySelect"),
+  qualityDropdown: document.getElementById("qualityDropdown"),
+  qualitySelectBtn: document.getElementById("qualitySelectBtn"),
+  qualitySelectLabel: document.getElementById("qualitySelectLabel"),
+  qualityMenu: document.getElementById("qualityMenu"),
   probeQualitiesBtn: document.getElementById("probeQualitiesBtn"),
   onboardingSection: document.getElementById("onboardingSection"),
   downloadCompanionBtn: document.getElementById("downloadCompanionBtn"),
@@ -98,6 +101,11 @@ let settingsOpen = false;
 let userSettings = { ...DEFAULT_SETTINGS };
 let hasStoredSettings = false;
 let userChangedQuality = false;
+let qualityOptions = [];
+let selectedQualityValue = DEFAULT_SETTINGS.defaultQuality;
+let qualityMenuOpen = false;
+let qualityActiveIndex = -1;
+let isProbing = false;
 let resolvedHostDownloadDir = "";
 let tabResolvedFromCache = false;
 let activeProbeSeq = 0;
@@ -193,6 +201,7 @@ function setSettingsOpen(open) {
   els.settingsPanel.hidden = !settingsOpen;
   els.settingsToggleBtn.setAttribute("aria-expanded", settingsOpen ? "true" : "false");
   if (settingsOpen) {
+    closeQualityMenu();
     els.settingsToggleBtn.classList.add("active");
     void loadToolsStatus();
   } else {
@@ -215,6 +224,7 @@ function applyHostConnectionUI(connected) {
     els.downloaderView.hidden = false;
     els.clearStreamsBtn.hidden = !(currentStreams && currentStreams.length > 0);
   } else {
+    closeQualityMenu();
     setSettingsOpen(false);
     els.openFolderBtn.hidden = true;
     els.settingsToggleBtn.hidden = true;
@@ -250,15 +260,164 @@ function formatHeightLabel(h) {
   return `${h}p (MP4)`;
 }
 
+function syncQualityTriggerLabel() {
+  const match = qualityOptions.find((o) => o.value === selectedQualityValue);
+  const labelText = match ? match.label : "Auto-Best (Up to 4K MP4)";
+  els.qualitySelectLabel.textContent = labelText;
+  els.qualitySelectBtn.title = labelText;
+}
+
+function syncQualityMenuHighlight() {
+  const optionButtons = els.qualityMenu.querySelectorAll(".quality-option");
+  optionButtons.forEach((btn, idx) => {
+    const isSelected = btn.dataset.value === selectedQualityValue;
+    btn.classList.toggle("is-selected", isSelected);
+    btn.classList.toggle("is-active", idx === qualityActiveIndex);
+    btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+    const checkEl = btn.querySelector(".quality-option-check");
+    if (checkEl) {
+      checkEl.textContent = isSelected ? "\u2713" : "";
+    }
+  });
+}
+
+function setQualityValue(value, { fromUser = false } = {}) {
+  const match = qualityOptions.find((o) => o.value === value);
+  selectedQualityValue = match ? match.value : "best";
+  if (fromUser) {
+    userChangedQuality = true;
+  }
+  const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
+  if (selectedIdx >= 0) {
+    qualityActiveIndex = selectedIdx;
+  }
+  syncQualityTriggerLabel();
+  syncQualityMenuHighlight();
+}
+
+function openQualityMenu() {
+  if (els.qualitySelectBtn.disabled || qualityOptions.length === 0) return;
+  qualityMenuOpen = true;
+  const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
+  qualityActiveIndex = selectedIdx >= 0 ? selectedIdx : 0;
+  els.qualityDropdown.classList.add("is-open");
+  els.qualityMenu.hidden = false;
+  els.qualitySelectBtn.setAttribute("aria-expanded", "true");
+  syncQualityMenuHighlight();
+  const activeEl = els.qualityMenu.querySelectorAll(".quality-option")[qualityActiveIndex];
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function closeQualityMenu({ focusTrigger = false } = {}) {
+  if (!qualityMenuOpen && els.qualityMenu.hidden) return;
+  qualityMenuOpen = false;
+  els.qualityDropdown.classList.remove("is-open");
+  els.qualityMenu.hidden = true;
+  els.qualitySelectBtn.setAttribute("aria-expanded", "false");
+  if (focusTrigger && !els.qualitySelectBtn.disabled) {
+    els.qualitySelectBtn.focus();
+  }
+}
+
+function toggleQualityMenu() {
+  if (qualityMenuOpen) {
+    closeQualityMenu();
+  } else {
+    openQualityMenu();
+  }
+}
+
+function moveQualityActiveIndex(delta) {
+  if (qualityOptions.length === 0) return;
+  if (qualityActiveIndex < 0 || qualityActiveIndex >= qualityOptions.length) {
+    const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
+    qualityActiveIndex = selectedIdx >= 0 ? selectedIdx : 0;
+  } else {
+    qualityActiveIndex =
+      (qualityActiveIndex + delta + qualityOptions.length) % qualityOptions.length;
+  }
+  syncQualityMenuHighlight();
+  const activeEl = els.qualityMenu.querySelectorAll(".quality-option")[qualityActiveIndex];
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function renderQualityMenu() {
+  els.qualityMenu.innerHTML = "";
+
+  if (isProbing) {
+    const header = document.createElement("div");
+    header.className = "quality-probing-header";
+    header.setAttribute("role", "status");
+    const spinner = document.createElement("span");
+    spinner.className = "quality-probing-spinner";
+    spinner.textContent = "\u21BB";
+    const text = document.createElement("span");
+    text.textContent = "Syncing available qualities...";
+    header.appendChild(spinner);
+    header.appendChild(text);
+    els.qualityMenu.appendChild(header);
+  }
+
+  const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
+  if (qualityActiveIndex < 0 || qualityActiveIndex >= qualityOptions.length) {
+    qualityActiveIndex = selectedIdx >= 0 ? selectedIdx : 0;
+  }
+
+  qualityOptions.forEach((item, idx) => {
+    const optBtn = document.createElement("button");
+    optBtn.type = "button";
+    optBtn.className = "quality-option";
+    optBtn.setAttribute("role", "option");
+    optBtn.dataset.value = item.value;
+    const isSelected = item.value === selectedQualityValue;
+    if (isSelected) optBtn.classList.add("is-selected");
+    if (idx === qualityActiveIndex) optBtn.classList.add("is-active");
+    optBtn.setAttribute("aria-selected", isSelected ? "true" : "false");
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = item.label;
+
+    const checkSpan = document.createElement("span");
+    checkSpan.className = "quality-option-check";
+    checkSpan.setAttribute("aria-hidden", "true");
+    checkSpan.textContent = isSelected ? "\u2713" : "";
+
+    optBtn.appendChild(labelSpan);
+    optBtn.appendChild(checkSpan);
+
+    optBtn.addEventListener("mouseenter", () => {
+      qualityActiveIndex = idx;
+      syncQualityMenuHighlight();
+    });
+    optBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setQualityValue(item.value, { fromUser: true });
+      closeQualityMenu({ focusTrigger: true });
+    });
+
+    els.qualityMenu.appendChild(optBtn);
+  });
+}
+
+function setProbingState(probing) {
+  const next = Boolean(probing);
+  if (isProbing === next) return;
+  isProbing = next;
+  renderQualityMenu();
+}
+
 /**
- * Rebuilds the quick Quality <select> options cleanly.
+ * Rebuilds the quick Quality dropdown options cleanly.
  * Uses the user's configured defaultQuality (default "best") if available, otherwise "best".
  */
 function populateQualityOptions(heights, { preserveCurrentSelection = false } = {}) {
   const desiredValue = preserveCurrentSelection
-    ? els.qualitySelect.value
+    ? selectedQualityValue
     : sanitizeDefaultQuality(userSettings.defaultQuality);
-  els.qualitySelect.innerHTML = "";
 
   const cleanHeights = Array.isArray(heights)
     ? Array.from(
@@ -270,57 +429,47 @@ function populateQualityOptions(heights, { preserveCurrentSelection = false } = 
       ).sort((a, b) => b - a)
     : [];
 
+  const nextOptions = [];
   if (cleanHeights.length > 0) {
     const maxH = cleanHeights[0];
     const maxTag = maxH >= 2160 ? "4K" : `${maxH}p`;
-
-    const bestOpt = document.createElement("option");
-    bestOpt.value = "best";
-    bestOpt.textContent = `Auto-Best (${maxTag} Max)`;
-    els.qualitySelect.appendChild(bestOpt);
-
+    nextOptions.push({ value: "best", label: `Auto-Best (${maxTag} Max)` });
     for (const h of cleanHeights) {
-      const opt = document.createElement("option");
-      opt.value = `${h}p`;
-      opt.textContent = formatHeightLabel(h);
-      els.qualitySelect.appendChild(opt);
+      nextOptions.push({ value: `${h}p`, label: formatHeightLabel(h) });
     }
   } else {
-    const defaults = [
+    nextOptions.push(
       { value: "best", label: "Auto-Best (Up to 4K MP4)" },
       { value: "1080p", label: "1080p HD (MP4)" },
       { value: "720p", label: "720p Compact (MP4)" },
       { value: "480p", label: "480p (MP4)" }
-    ];
-    for (const item of defaults) {
-      const opt = document.createElement("option");
-      opt.value = item.value;
-      opt.textContent = item.label;
-      els.qualitySelect.appendChild(opt);
-    }
+    );
   }
+  nextOptions.push({ value: "mp3", label: "Audio Only (M4A/MP3)" });
 
-  const mp3Opt = document.createElement("option");
-  mp3Opt.value = "mp3";
-  mp3Opt.textContent = "Audio Only (M4A/MP3)";
-  els.qualitySelect.appendChild(mp3Opt);
+  qualityOptions = nextOptions;
 
-  const hasDesired = Array.from(els.qualitySelect.options).some((o) => o.value === desiredValue);
+  const hasDesired = qualityOptions.some((o) => o.value === desiredValue);
   if (hasDesired) {
-    els.qualitySelect.value = desiredValue;
+    selectedQualityValue = desiredValue;
   } else if (preserveCurrentSelection && userChangedQuality && cleanHeights.length > 0) {
     const heightMatch = String(desiredValue || "").trim().match(/^(\d{3,4})p$/i);
     if (heightMatch) {
       const targetHeight = parseInt(heightMatch[1], 10);
       const bestMatch =
         cleanHeights.find((h) => h <= targetHeight) ?? cleanHeights[cleanHeights.length - 1];
-      els.qualitySelect.value = `${bestMatch}p`;
+      selectedQualityValue = `${bestMatch}p`;
     } else {
-      els.qualitySelect.value = "best";
+      selectedQualityValue = "best";
     }
   } else {
-    els.qualitySelect.value = "best";
+    selectedQualityValue = "best";
   }
+
+  const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
+  qualityActiveIndex = selectedIdx >= 0 ? selectedIdx : 0;
+  syncQualityTriggerLabel();
+  renderQualityMenu();
 }
 
 function isGenericFeedRoot(rawUrl) {
@@ -555,11 +704,9 @@ async function handleOpenFolderOnFinishToggle() {
 async function handleDefaultQualityChange() {
   userSettings.defaultQuality = sanitizeDefaultQuality(els.defaultQualitySelect.value);
   await saveStoredSettings();
-  const hasOption = Array.from(els.qualitySelect.options).some(
-    (o) => o.value === userSettings.defaultQuality
-  );
+  const hasOption = qualityOptions.some((o) => o.value === userSettings.defaultQuality);
   if (hasOption) {
-    els.qualitySelect.value = userSettings.defaultQuality;
+    setQualityValue(userSettings.defaultQuality, { fromUser: false });
   }
 }
 
@@ -1004,6 +1151,7 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
   }
 
   const seq = ++activeProbeSeq;
+  setProbingState(true);
   els.probeQualitiesBtn.disabled = true;
   els.probeQualitiesBtn.classList.add("spinning");
   if (!auto) {
@@ -1031,21 +1179,8 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
     if (response && response.ok && Array.isArray(response.heights) && response.heights.length > 0) {
       tabResolvedFromCache = true;
       await writeCachedProbeHeights(cacheUrl, response.heights);
-      if (auto && document.activeElement === els.qualitySelect) {
-        const heightsSnapshot = response.heights.slice();
-        let applied = false;
-        const applyDeferred = () => {
-          if (applied) return;
-          applied = true;
-          els.qualitySelect.removeEventListener("blur", applyDeferred);
-          els.qualitySelect.removeEventListener("change", applyDeferred);
-          populateQualityOptions(heightsSnapshot, { preserveCurrentSelection: true });
-        };
-        els.qualitySelect.addEventListener("blur", applyDeferred, { once: true });
-        els.qualitySelect.addEventListener("change", applyDeferred, { once: true });
-      } else {
-        populateQualityOptions(response.heights, { preserveCurrentSelection: true });
-      }
+      setProbingState(false);
+      populateQualityOptions(response.heights, { preserveCurrentSelection: true });
       if (!auto) {
         showStatus(
           `Synced ${response.heights.length} resolution${response.heights.length > 1 ? "s" : ""}: ${response.heights.map((h) => `${h}p`).join(", ")}`,
@@ -1065,6 +1200,7 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
     }
   } finally {
     if (seq === activeProbeSeq) {
+      setProbingState(false);
       els.probeQualitiesBtn.disabled = false;
       els.probeQualitiesBtn.classList.remove("spinning");
     }
@@ -1471,7 +1607,7 @@ async function triggerDownload({
   }
 
   try {
-    const selectedQuality = els.qualitySelect.value || userSettings.defaultQuality || "best";
+    const selectedQuality = selectedQualityValue || userSettings.defaultQuality || "best";
     const selectedThreads = sanitizeThreads(userSettings.threads);
     const sendCookies = Boolean(userSettings.sendCookies);
 
@@ -1673,6 +1809,7 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
   els.feedWarning.hidden = true;
   els.downloadPageBtn.disabled = false;
   els.downloadPageBtn.title = "";
+  els.qualitySelectBtn.disabled = false;
   els.probeQualitiesBtn.disabled = false;
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -1681,6 +1818,8 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
   if (!activeTab || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
     currentStreams = [];
     els.unsupportedSection.hidden = false;
+    closeQualityMenu();
+    els.qualitySelectBtn.disabled = true;
     els.probeQualitiesBtn.disabled = true;
     els.clearStreamsBtn.hidden = true;
     return;
@@ -1713,6 +1852,8 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
     els.downloadPageBtnText.textContent = "Download Disabled (Store Edition)";
     els.downloadPageBtn.disabled = true;
     els.downloadPageBtn.title = CWS_YOUTUBE_POLICY_NOTICE;
+    closeQualityMenu();
+    els.qualitySelectBtn.disabled = true;
     els.probeQualitiesBtn.disabled = true;
     return;
   }
@@ -1824,8 +1965,53 @@ async function initPopup() {
   els.retryConnectionBtn.addEventListener("click", () => pingNativeHost({ fromRetry: true }));
 
   // Downloader action buttons (manual ↻ bypasses session cache & forces a fresh probe)
-  els.qualitySelect.addEventListener("change", () => {
-    userChangedQuality = true;
+  els.qualitySelectBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleQualityMenu();
+  });
+  els.qualitySelectBtn.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!qualityMenuOpen) {
+        openQualityMenu();
+      } else {
+        moveQualityActiveIndex(event.key === "ArrowDown" ? 1 : -1);
+      }
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!qualityMenuOpen) {
+        openQualityMenu();
+      } else if (qualityActiveIndex >= 0 && qualityActiveIndex < qualityOptions.length) {
+        setQualityValue(qualityOptions[qualityActiveIndex].value, { fromUser: true });
+        closeQualityMenu({ focusTrigger: true });
+      }
+    } else if (event.key === "Escape" && qualityMenuOpen) {
+      event.preventDefault();
+      closeQualityMenu({ focusTrigger: true });
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (qualityMenuOpen && !els.qualityDropdown.contains(event.target)) {
+      closeQualityMenu();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!qualityMenuOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeQualityMenu({ focusTrigger: true });
+    } else if (document.activeElement !== els.qualitySelectBtn) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveQualityActiveIndex(event.key === "ArrowDown" ? 1 : -1);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (qualityActiveIndex >= 0 && qualityActiveIndex < qualityOptions.length) {
+          setQualityValue(qualityOptions[qualityActiveIndex].value, { fromUser: true });
+          closeQualityMenu({ focusTrigger: true });
+        }
+      }
+    }
   });
   els.probeQualitiesBtn.addEventListener("click", () =>
     probeSiteQualities({ auto: false, forceRefresh: true })

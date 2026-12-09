@@ -126,7 +126,7 @@
       <div class="tools-card update-card">
         <div class="tools-card-header">
           <span class="tools-card-title">EXTENSION UPDATE</span>
-          <span class="tool-version-pill installed" id="extVersionPill">v1.2.0</span>
+          <span class="tool-version-pill installed" id="extVersionPill">v1.2.1</span>
         </div>
         <div id="extUpdateStatusText" class="tools-status-text">Ready to check</div>
         <button id="checkExtUpdateBtn" type="button" class="primary-btn ext-update-btn">
@@ -140,14 +140,21 @@
   <!-- Uncluttered Quick Quality Bar -->
   <section id="controlsBar" class="controls-bar">
     <div class="control-group">
-      <label for="qualitySelect" class="control-label">Quality</label>
-      <select id="qualitySelect" class="select-input">
-        <option value="best" selected>Auto-Best (Up to 4K MP4)</option>
-        <option value="1080p">1080p HD (MP4)</option>
-        <option value="720p">720p Compact (MP4)</option>
-        <option value="480p">480p (MP4)</option>
-        <option value="mp3">Audio Only (M4A/MP3)</option>
-      </select>
+      <label for="qualitySelectBtn" class="control-label">Quality</label>
+      <div id="qualityDropdown" class="quality-dropdown">
+        <button
+          id="qualitySelectBtn"
+          class="select-input quality-trigger"
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="qualityMenu"
+        >
+          <span id="qualitySelectLabel" class="quality-trigger-label">Auto-Best (Up to 4K MP4)</span>
+          <span class="quality-chevron" aria-hidden="true">&#9662;</span>
+        </button>
+        <div id="qualityMenu" class="quality-menu" role="listbox" aria-label="Quality" hidden></div>
+      </div>
       <button id="probeQualitiesBtn" class="icon-btn" type="button" title="Sync exact available site resolutions via yt-dlp">&#8635;</button>
     </div>
   </section>

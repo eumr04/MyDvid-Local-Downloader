@@ -5,8 +5,9 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 
 ---
 
-## What's New in v1.2.0
+## What's New in v1.2.1
 
+- **Live-Updating Quality Dropdown:** Custom dark-themed quality dropdown (`#qualityDropdown`) updates available resolutions in real time even while open during background `yt-dlp` probing, with an inline `"Syncing available qualities..."` indicator and full keyboard navigation.
 - **Zero-Terminal Multi-Download Progress UI & Toolbar Badge:** Runs `yt-dlp` and `FFmpeg` silently in the background (`CREATE_NO_WINDOW`) with concurrent **"Active Downloads"** cards inside the popup (animated progress bar, percentage, speed, ETA, `✕` cancel/dismiss, and click-to-reveal on completed cards), persistent `connectNative` polling while jobs are active, and live toolbar badge progress (`44%`, or `2·44%` for concurrent jobs).
 - **Zero-Input Fixed Extension ID & Automatic `Deno` + `FFmpeg` Setup:** `setup.bat` / `install.ps1` automatically provisions Python 3.13, `yt-dlp`, `FFmpeg` (with direct zip fallback), and `Deno` (for YouTube EJS challenges) while locking Native Messaging to the fixed Extension ID (`ngdlfplnglbaaeapjkoapondmjojamie`) without manual ID copying.
 - **Landscape & Portrait Resolution Capping + Hardened MP4 Remuxing:** Uses `yt-dlp`'s native `-S res:<cap>` sorting (`vcodec:h264,acodec:aac` up to 1080p; `vcodec:h264,vcodec:vp9,acodec:aac` for 2K/4K/Auto-Best) across both 16:9 landscape and 9:16 portrait videos, keeps audio-only (`mp3`) extraction isolated, and remuxes non-AAC/MP3 MP4 audio to AAC (`-c:v copy`, `mov_text` subtitles with automatic `-sn` fallback).

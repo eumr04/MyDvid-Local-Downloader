@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MyDvid Local Downloader",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "100% local, zero-telemetry HLS/DASH and platform video downloader powered by yt-dlp & FFmpeg.",
   "minimum_chrome_version": "114",
   "permissions": [

@@ -1719,7 +1719,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {
             "ok": True,
-            "version": "1.2.0",
+            "version": "1.2.1",
             "jsRuntime": detect_js_runtime(cfg),
             "downloadDir": resolve_download_dir(cfg),
             "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
