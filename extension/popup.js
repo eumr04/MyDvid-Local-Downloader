@@ -53,6 +53,8 @@ const els = {
   ytDlpVersionPill: document.getElementById("ytDlpVersionPill"),
   ffmpegStatusDot: document.getElementById("ffmpegStatusDot"),
   ffmpegVersionPill: document.getElementById("ffmpegVersionPill"),
+  denoStatusDot: document.getElementById("denoStatusDot"),
+  denoVersionPill: document.getElementById("denoVersionPill"),
   updateToolsBtn: document.getElementById("updateToolsBtn"),
   updateToolsBtnText: document.getElementById("updateToolsBtnText"),
   toolsStatusText: document.getElementById("toolsStatusText"),
@@ -95,6 +97,7 @@ let isHostConnected = true;
 let settingsOpen = false;
 let userSettings = { ...DEFAULT_SETTINGS };
 let hasStoredSettings = false;
+let userChangedQuality = false;
 let resolvedHostDownloadDir = "";
 let tabResolvedFromCache = false;
 let activeProbeSeq = 0;
@@ -303,7 +306,21 @@ function populateQualityOptions(heights, { preserveCurrentSelection = false } = 
   els.qualitySelect.appendChild(mp3Opt);
 
   const hasDesired = Array.from(els.qualitySelect.options).some((o) => o.value === desiredValue);
-  els.qualitySelect.value = hasDesired ? desiredValue : "best";
+  if (hasDesired) {
+    els.qualitySelect.value = desiredValue;
+  } else if (preserveCurrentSelection && userChangedQuality && cleanHeights.length > 0) {
+    const heightMatch = String(desiredValue || "").trim().match(/^(\d{3,4})p$/i);
+    if (heightMatch) {
+      const targetHeight = parseInt(heightMatch[1], 10);
+      const bestMatch =
+        cleanHeights.find((h) => h <= targetHeight) ?? cleanHeights[cleanHeights.length - 1];
+      els.qualitySelect.value = `${bestMatch}p`;
+    } else {
+      els.qualitySelect.value = "best";
+    }
+  } else {
+    els.qualitySelect.value = "best";
+  }
 }
 
 function isGenericFeedRoot(rawUrl) {
@@ -593,6 +610,7 @@ function renderSingleToolRow(dotEl, pillEl, info) {
 function renderToolsStatus(tools) {
   renderSingleToolRow(els.ytDlpStatusDot, els.ytDlpVersionPill, tools && tools.yt_dlp);
   renderSingleToolRow(els.ffmpegStatusDot, els.ffmpegVersionPill, tools && tools.ffmpeg);
+  renderSingleToolRow(els.denoStatusDot, els.denoVersionPill, tools && tools.deno);
 }
 
 let toolsUpdateInFlight = false;
@@ -605,11 +623,19 @@ async function loadToolsStatus() {
     if (res && res.ok && res.tools) {
       renderToolsStatus(res.tools);
     } else {
-      renderToolsStatus({ yt_dlp: { installed: false }, ffmpeg: { installed: false } });
+      renderToolsStatus({
+        yt_dlp: { installed: false },
+        ffmpeg: { installed: false },
+        deno: { installed: false }
+      });
       setToolsStatusFeedback((res && res.error) || "Could not check tool versions.", "error");
     }
   } catch (err) {
-    renderToolsStatus({ yt_dlp: { installed: false }, ffmpeg: { installed: false } });
+    renderToolsStatus({
+      yt_dlp: { installed: false },
+      ffmpeg: { installed: false },
+      deno: { installed: false }
+    });
     setToolsStatusFeedback(`Tool check failed: ${err.message}`, "error");
   }
 }
@@ -620,7 +646,7 @@ async function handleUpdateTools() {
   els.updateToolsBtn.disabled = true;
   els.updateToolsBtn.classList.add("is-updating");
   els.updateToolsBtnText.textContent = "Checking & Updating...";
-  setToolsStatusFeedback("Checking for yt-dlp & FFmpeg updates...", "info");
+  setToolsStatusFeedback("Checking for yt-dlp, FFmpeg & Deno updates...", "info");
 
   try {
     const res = await chrome.runtime.sendMessage({ type: "UPDATE_TOOLS" });
@@ -786,9 +812,9 @@ async function installExtensionUpdate() {
 
   let reloading = false;
   try {
-    const res = await sendNativeHostDirect({
-      action: "self_update",
-      zip_url: pendingExtUpdate.zipUrl
+    const res = await chrome.runtime.sendMessage({
+      type: "SELF_UPDATE",
+      zipUrl: pendingExtUpdate.zipUrl
     });
 
     if (res && res.ok) {
@@ -1005,7 +1031,21 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
     if (response && response.ok && Array.isArray(response.heights) && response.heights.length > 0) {
       tabResolvedFromCache = true;
       await writeCachedProbeHeights(cacheUrl, response.heights);
-      populateQualityOptions(response.heights, { preserveCurrentSelection: true });
+      if (auto && document.activeElement === els.qualitySelect) {
+        const heightsSnapshot = response.heights.slice();
+        let applied = false;
+        const applyDeferred = () => {
+          if (applied) return;
+          applied = true;
+          els.qualitySelect.removeEventListener("blur", applyDeferred);
+          els.qualitySelect.removeEventListener("change", applyDeferred);
+          populateQualityOptions(heightsSnapshot, { preserveCurrentSelection: true });
+        };
+        els.qualitySelect.addEventListener("blur", applyDeferred, { once: true });
+        els.qualitySelect.addEventListener("change", applyDeferred, { once: true });
+      } else {
+        populateQualityOptions(response.heights, { preserveCurrentSelection: true });
+      }
       if (!auto) {
         showStatus(
           `Synced ${response.heights.length} resolution${response.heights.length > 1 ? "s" : ""}: ${response.heights.map((h) => `${h}p`).join(", ")}`,
@@ -1032,26 +1072,23 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
 }
 
 const ACTIVE_STATUS_SET = new Set(["starting", "downloading", "merging"]);
-const NATIVE_HOST_NAME = "com.mydvid.host";
+const TERMINAL_AUTO_HIDE_STATUSES = new Set(["completed", "cancelled"]);
+const CARD_AUTO_HIDE_MS = 5000;
+const autoHiddenJobIds = new Set();
+const cardHideTimers = new Map();
 
-function sendNativeHostDirect(payload) {
-  return new Promise((resolve) => {
-    try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-          return;
-        }
-        resolve(response || { ok: false, error: "Empty response from Native Host." });
-      });
-    } catch (err) {
-      resolve({ ok: false, error: err && err.message ? err.message : String(err) });
-    }
-  });
+function clearCardHideTimer(jobId) {
+  if (!jobId) return;
+  const timerId = cardHideTimers.get(jobId);
+  if (timerId !== undefined) {
+    clearTimeout(timerId);
+    cardHideTimers.delete(jobId);
+  }
 }
 
 function removeJobCardFromUI(card) {
   if (!card || !card.parentNode) return;
+  clearCardHideTimer(card.dataset && card.dataset.jobId);
   card.remove();
   const remaining = els.activeDownloadsList.children.length;
   els.activeDownloadsCount.textContent = String(remaining);
@@ -1108,9 +1145,11 @@ function buildJobCardElement(jobId) {
   cancelBtn.title = "Cancel download";
   cancelBtn.setAttribute("aria-label", "Cancel download");
   cancelBtn.textContent = "\u2715";
-  cancelBtn.addEventListener("click", async () => {
+  cancelBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
     const currentStatus = String(card.dataset.jobStatus || "").toLowerCase();
     const fallbackTitle = (titleEl.textContent || "").trim();
+    clearCardHideTimer(jobId);
     card.dataset.actionInFlight = "1";
     cancelBtn.disabled = true;
     try {
@@ -1124,7 +1163,12 @@ function buildJobCardElement(jobId) {
         card.dataset.actionInFlight = "";
         await fetchActiveJobs();
       } else {
-        await sendNativeHostDirect({ action: "dismiss_job", job_id: jobId });
+        autoHiddenJobIds.add(jobId);
+        await chrome.runtime.sendMessage({
+          type: "DISMISS_JOB",
+          jobId,
+          job_id: jobId
+        });
         card.dataset.actionInFlight = "";
         removeJobCardFromUI(card);
         void fetchActiveJobs();
@@ -1132,6 +1176,23 @@ function buildJobCardElement(jobId) {
     } catch {
       card.dataset.actionInFlight = "";
       cancelBtn.disabled = false;
+    }
+  });
+
+  card.addEventListener("click", async (event) => {
+    if (event.target && event.target.closest(".job-cancel-btn")) return;
+    if (String(card.dataset.jobStatus || "").toLowerCase() !== "completed") return;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "OPEN_FOLDER",
+        downloadDir: card.dataset.downloadDir || userSettings.downloadDir || "",
+        finalPath: card.dataset.finalPath || ""
+      });
+      if (!res || !res.ok) {
+        showStatus(`Could not open folder: ${(res && res.error) || "Host unavailable"}`, "error");
+      }
+    } catch (err) {
+      showStatus(`Open folder failed: ${err.message}`, "error");
     }
   });
 
@@ -1182,6 +1243,9 @@ function updateJobCardElement(card, job) {
 
   card.className = `download-job-card status-${status}`;
   card.dataset.jobStatus = status;
+  card.dataset.finalPath = String(job.final_path || "").trim();
+  card.dataset.downloadDir = String(job.download_dir || "").trim();
+  card.title = status === "completed" ? "Click to reveal file in Explorer" : "";
 
   const titleEl = card.querySelector(".job-title");
   const qualityEl = card.querySelector(".job-quality-tag");
@@ -1230,8 +1294,31 @@ function updateJobCardElement(card, job) {
 }
 
 function renderActiveDownloads(jobs) {
-  const list = Array.isArray(jobs) ? jobs : [];
+  const rawList = Array.isArray(jobs) ? jobs : [];
+  const nowMs = Date.now();
+  const list = rawList.filter((job) => {
+    if (!job || !job.job_id) return false;
+    const st = String(job.status || "").toLowerCase();
+    if (!TERMINAL_AUTO_HIDE_STATUSES.has(st)) {
+      return true;
+    }
+    if (autoHiddenJobIds.has(job.job_id)) {
+      clearCardHideTimer(job.job_id);
+      return false;
+    }
+    const updatedSec = Number(job.updated_at);
+    if (Number.isFinite(updatedSec) && updatedSec > 0 && nowMs - updatedSec * 1000 >= CARD_AUTO_HIDE_MS) {
+      autoHiddenJobIds.add(job.job_id);
+      clearCardHideTimer(job.job_id);
+      return false;
+    }
+    return true;
+  });
+
   if (list.length === 0) {
+    for (const jid of Array.from(cardHideTimers.keys())) {
+      clearCardHideTimer(jid);
+    }
     els.activeDownloadsSection.hidden = true;
     els.activeDownloadsCount.textContent = "0";
     els.activeDownloadsList.innerHTML = "";
@@ -1262,10 +1349,28 @@ function renderActiveDownloads(jobs) {
     if (currentAtIdx !== card) {
       els.activeDownloadsList.insertBefore(card, currentAtIdx || null);
     }
+
+    const st = String(job.status || "").toLowerCase();
+    if (TERMINAL_AUTO_HIDE_STATUSES.has(st)) {
+      if (!cardHideTimers.has(job.job_id)) {
+        const updatedSec = Number(job.updated_at);
+        const elapsedMs = Number.isFinite(updatedSec) && updatedSec > 0 ? Math.max(0, Date.now() - updatedSec * 1000) : 0;
+        const delayMs = Math.max(250, CARD_AUTO_HIDE_MS - elapsedMs);
+        const timerId = setTimeout(() => {
+          cardHideTimers.delete(job.job_id);
+          autoHiddenJobIds.add(job.job_id);
+          removeJobCardFromUI(card);
+        }, delayMs);
+        cardHideTimers.set(job.job_id, timerId);
+      }
+    } else {
+      clearCardHideTimer(job.job_id);
+    }
   });
 
   for (const [jid, card] of existingById.entries()) {
     if (!nextIds.has(jid)) {
+      clearCardHideTimer(jid);
       card.remove();
     }
   }
@@ -1444,7 +1549,6 @@ async function triggerDownload({
 function createStreamCard(s, index = -1) {
   const row = document.createElement("div");
   const isMaster = isMasterPlaylist(s);
-  const isPrimary = isMaster || s.role === "stream";
   const isRecommended = index === 0 && isMaster;
   row.className = `stream-item${isMaster ? " is-master" : ""}${isRecommended ? " stream-card-recommended" : ""}`;
 
@@ -1513,7 +1617,7 @@ function createStreamCard(s, index = -1) {
     triggerDownload({
       mode: "stream",
       targetUrl: s.url,
-      streamRole: isMaster ? "master" : (s.role === "audio" ? "audio" : "variant"),
+      streamRole: isMaster ? "master" : (s.role === "audio" ? "audio" : (s.role === "variant" || detectedHeight > 0 ? "variant" : "stream")),
       isMaster,
       variantResolution: variantResHint,
       referer: s.referer || s.frameUrl || activeTab.url,
@@ -1591,6 +1695,7 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
     currentStreams = [];
     isExtractorPrimary = true;
     if (!preserveSelections) {
+      userChangedQuality = false;
       populateQualityOptions([], { preserveCurrentSelection: false });
     }
     renderStreams([]);
@@ -1621,6 +1726,10 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
   const streams = (state && state.streams) || [];
   const extractorPriority = Boolean(state && state.extractorPriority);
   const manifestHeights = (state && state.availableHeights) || [];
+
+  if (!preserveSelections) {
+    userChangedQuality = false;
+  }
 
   currentStreams = streams;
   isExtractorPrimary = extractorPriority || streams.length === 0;
@@ -1715,6 +1824,9 @@ async function initPopup() {
   els.retryConnectionBtn.addEventListener("click", () => pingNativeHost({ fromRetry: true }));
 
   // Downloader action buttons (manual ↻ bypasses session cache & forces a fresh probe)
+  els.qualitySelect.addEventListener("change", () => {
+    userChangedQuality = true;
+  });
   els.probeQualitiesBtn.addEventListener("click", () =>
     probeSiteQualities({ auto: false, forceRefresh: true })
   );

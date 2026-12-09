@@ -41,7 +41,7 @@ DEFAULT_STAGING_DIR_RAW = r"%LOCALAPPDATA%\MyDvidExt\staging"
 
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling
 STALE_JOB_MAX_AGE_SEC = 3600         # Sweep orphaned job dirs older than 1 hour
-COMPLETED_JOB_TTL_SEC = 5            # Auto-remove completed job cards after 5 seconds
+COMPLETED_JOB_TTL_SEC = 90            # Retain completed job JSON on disk for 90s for MV3 alarm wakeups
 CANCELLED_JOB_TTL_SEC = 5            # Auto-remove cancelled job cards after 5 seconds
 FINISHED_JOB_TTL_SEC = 90            # Delete failed job JSON files older than 90 seconds
 STATIC_QUALITIES = {"best", "mp3", "variant_locked"}
@@ -54,7 +54,8 @@ RESERVED_WIN_NAMES = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 ALLOWED_MODES = {"stream", "extractor"}
-ALLOWED_ROLES = {"", "master", "variant", "audio"}
+ALLOWED_ROLES = {"", "master", "variant", "audio", "stream"}
+BINARY_DEPENDENT_ACTIONS = {"ping", "probe", "download", "get_tools_status", "update_tools"}
 MIN_THREADS = 1
 MAX_THREADS = 16
 DEFAULT_THREADS = 8
@@ -122,7 +123,7 @@ def save_raw_config(raw_cfg: dict[str, Any]) -> None:
     with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(raw_cfg, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    os.replace(tmp_path, CONFIG_PATH)
+    atomic_replace_with_retry(tmp_path, CONFIG_PATH)
 
 
 def load_config() -> dict[str, Any]:
@@ -410,14 +411,36 @@ def get_live_jobs_dir() -> str:
     return root
 
 
+def atomic_replace_with_retry(
+    tmp_path: str,
+    target_path: str,
+    retries: int = 5,
+    delay_sec: float = 0.025,
+) -> None:
+    try:
+        for attempt in range(retries + 1):
+            try:
+                os.replace(tmp_path, target_path)
+                return
+            except PermissionError:
+                if attempt >= retries:
+                    raise
+                time.sleep(delay_sec * (attempt + 1))
+    finally:
+        _safe_unlink(tmp_path)
+
+
 def write_live_job_atomic(live_jobs_dir: str, job_id: str, payload: dict[str, Any]) -> None:
     os.makedirs(live_jobs_dir, exist_ok=True)
     job_path = os.path.join(live_jobs_dir, f"{job_id}.json")
     tmp_path = f"{job_path}.{uuid.uuid4().hex}.tmp"
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp_path, job_path)
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        atomic_replace_with_retry(tmp_path, job_path)
+    finally:
+        _safe_unlink(tmp_path)
 
 
 def is_process_running(pid: int) -> bool:
@@ -812,8 +835,7 @@ def write_netscape_cookie_file(cookie_path: str, cookies: list[Any]) -> int:
 # ---------------------------------------------------------------------------
 # Silent Background Runner Spawner (Zero Terminal Windows)
 # ---------------------------------------------------------------------------
-def spawn_detached_runner(job_id: str, cfg: dict[str, Any]) -> str:
-    refresh_windows_path()
+def spawn_detached_runner(job_id: str, cfg: dict[str, Any]) -> tuple[str, int]:
     child_env = os.environ.copy()
     child_env["PYTHONUNBUFFERED"] = "1"
     python_exe = sys.executable
@@ -849,16 +871,16 @@ def spawn_detached_runner(job_id: str, cfg: dict[str, Any]) -> str:
             try:
                 kw = dict(popen_kwargs)
                 kw["creationflags"] = flags
-                subprocess.Popen(cmd, **kw)
-                return "silent"
+                proc = subprocess.Popen(cmd, **kw)
+                return "silent", int(proc.pid or 0)
             except OSError:
                 continue
 
         raise RuntimeError("Failed to launch silent runner.py background process.")
 
     # Note: ZERO user-controlled strings, URLs, or semicolons are passed on argv!
-    subprocess.Popen(cmd, **popen_kwargs)
-    return "detached"
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    return "detached", int(proc.pid or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1057,15 +1079,191 @@ def handle_pick_folder(cfg: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "cancelled": False, "path": normalized}
 
 
+def _reveal_file_via_win32_shell(clean_dest: str) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    COINIT_APARTMENTTHREADED = 0x2
+
+    ole32 = ctypes.windll.ole32
+    shell32 = ctypes.windll.shell32
+
+    ole32.CoInitializeEx.argtypes = [wintypes.LPVOID, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+
+    shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+
+    shell32.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    shell32.ILFree.restype = None
+
+    hr_com = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+    com_initialized = hr_com in (0, 1)
+    pidl = None
+    try:
+        pidl = shell32.ILCreateFromPathW(os.path.abspath(clean_dest))
+        if not pidl:
+            return False
+        hr_open = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+        if hr_open == 0:
+            time.sleep(1.2)
+            return True
+        return False
+    finally:
+        if pidl:
+            shell32.ILFree(pidl)
+        if com_initialized:
+            ole32.CoUninitialize()
+
+
+def _reveal_file_and_wait_from_env() -> None:
+    target = os.environ.get("MYDVID_REVEAL_PATH", "").strip()
+    if target and os.path.isfile(target):
+        try:
+            _reveal_file_via_win32_shell(target)
+        except Exception:
+            pass
+
+
+def _launch_explorer_detached(target_path: str, *, select_file: bool = False) -> bool:
+    if os.name != "nt":
+        return False
+    clean_path = os.path.normpath(os.path.abspath(target_path))
+    if clean_path.startswith("\\\\?\\"):
+        clean_path = clean_path[4:]
+
+    win_dir = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    explorer_exe = os.path.join(win_dir, "explorer.exe")
+    if not os.path.isfile(explorer_exe):
+        explorer_exe = shutil.which("explorer.exe") or ""
+    if not explorer_exe or not os.path.isfile(explorer_exe):
+        return False
+
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+    startupinfo.wShowWindow = 1  # SW_SHOWNORMAL
+
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    for flags in (breakaway | new_group, new_group, 0):
+        try:
+            if select_file:
+                cmd_arg: Any = f'"{explorer_exe}" /select,"{clean_path}"'
+                subprocess.Popen(
+                    cmd_arg,
+                    executable=explorer_exe,
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=flags,
+                )
+            else:
+                subprocess.Popen(
+                    [explorer_exe, clean_path],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=flags,
+                )
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _launch_win32_reveal_helper(clean_dest: str) -> bool:
+    if os.name != "nt":
+        return False
+    python_exe = sys.executable
+    if os.path.basename(python_exe).lower() == "pythonw.exe":
+        console_python = os.path.join(os.path.dirname(python_exe), "python.exe")
+        if os.path.isfile(console_python):
+            python_exe = console_python
+
+    child_env = os.environ.copy()
+    child_env["MYDVID_REVEAL_PATH"] = clean_dest
+    child_env["MYDVID_HOST_DIR"] = SCRIPT_DIR
+
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+    startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+
+    cmd = [
+        python_exe,
+        "-c",
+        "import os, sys; sys.path.insert(0, os.environ['MYDVID_HOST_DIR']); import bridge; bridge._reveal_file_and_wait_from_env()",
+    ]
+    for flags in (create_no_window | new_group | breakaway, create_no_window | new_group):
+        try:
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=child_env,
+                close_fds=True,
+                startupinfo=startupinfo,
+                creationflags=flags,
+            )
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def handle_open_folder(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     override_dir = msg.get("download_dir") or msg.get("downloadDir") or msg.get("path")
+    raw_final = msg.get("final_path") or msg.get("finalPath")
+    if isinstance(raw_final, str) and raw_final.strip():
+        cleaned_final = clean_header_value(raw_final, max_len=4096)
+        if cleaned_final and not cleaned_final.startswith("-"):
+            expanded_final = os.path.expandvars(os.path.expanduser(cleaned_final))
+            if "%" not in expanded_final:
+                clean_final = os.path.abspath(expanded_final)
+                parent_dir = os.path.dirname(clean_final)
+                if parent_dir:
+                    validate_directory_path(parent_dir)
+                    ensure_not_internal_dir(parent_dir, cfg)
+                if os.name == "nt" and os.path.isfile(clean_final):
+                    if "," not in clean_final and _launch_explorer_detached(clean_final, select_file=True):
+                        return {"ok": True, "path": clean_final, "revealed": True}
+                    if _launch_win32_reveal_helper(clean_final):
+                        return {"ok": True, "path": clean_final, "revealed": True}
+                    try:
+                        if _reveal_file_via_win32_shell(clean_final):
+                            return {"ok": True, "path": clean_final, "revealed": True}
+                    except Exception:
+                        pass
+                if not override_dir and parent_dir and os.path.isdir(parent_dir):
+                    override_dir = parent_dir
+
     target_dir = resolve_download_dir(cfg, override_dir=override_dir)
     os.makedirs(target_dir, exist_ok=True)
     if not os.path.isdir(target_dir):
         return {"ok": False, "error": f"Download directory does not exist: {target_dir}"}
 
     if os.name == "nt":
-        os.startfile(target_dir)
+        if not _launch_explorer_detached(target_dir, select_file=False):
+            os.startfile(target_dir)
     else:
         return {"ok": False, "error": "open_folder is supported on Windows only."}
 
@@ -1123,6 +1321,7 @@ def _run_tool_subprocess(args: list[str], timeout_sec: int) -> subprocess.Comple
 def _query_tools_status(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     yt_dlp_bin = resolve_binary("yt-dlp", cfg)
     ffmpeg_bin = resolve_binary("ffmpeg", cfg)
+    deno_bin = resolve_binary("deno", cfg)
 
     yt_installed = False
     yt_version = ""
@@ -1142,9 +1341,20 @@ def _query_tools_status(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             ff_installed = True
             ff_version = m.group(1) if m else first_line[:48]
 
+    deno_installed = False
+    deno_version = ""
+    if deno_bin:
+        proc = _run_tool_subprocess([deno_bin, "--version"], timeout_sec=10)
+        if proc and proc.returncode == 0 and proc.stdout.strip():
+            first_line = proc.stdout.strip().splitlines()[0].strip()
+            m = re.search(r"deno\s+(\S+)", first_line, re.IGNORECASE)
+            deno_installed = True
+            deno_version = m.group(1) if m else first_line[:48]
+
     return {
         "yt_dlp": {"installed": yt_installed, "version": yt_version},
         "ffmpeg": {"installed": ff_installed, "version": ff_version},
+        "deno": {"installed": deno_installed, "version": deno_version},
     }
 
 
@@ -1234,6 +1444,37 @@ def handle_update_tools(cfg: dict[str, Any]) -> dict[str, Any]:
                 timeout_sec=90,
             )
 
+    deno_bin = resolve_binary("deno", cfg)
+    in_winget_deno = bool(deno_bin and "winget" in deno_bin.lower())
+    if in_winget_deno and winget_bin:
+        _run_tool_subprocess(
+            [
+                winget_bin,
+                "upgrade",
+                "--id",
+                "DenoLand.Deno",
+                "-e",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+            ],
+            timeout_sec=90,
+        )
+    elif deno_bin:
+        _run_tool_subprocess([deno_bin, "upgrade", "--quiet"], timeout_sec=90)
+    elif winget_bin:
+        _run_tool_subprocess(
+            [
+                winget_bin,
+                "upgrade",
+                "--id",
+                "DenoLand.Deno",
+                "-e",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+            ],
+            timeout_sec=90,
+        )
+
     after = _query_tools_status(cfg)
 
     updates: list[str] = []
@@ -1241,13 +1482,19 @@ def handle_update_tools(cfg: dict[str, Any]) -> dict[str, Any]:
         updates.append(f"yt-dlp to {after['yt_dlp']['version']}")
     if after["ffmpeg"]["installed"] and after["ffmpeg"]["version"] != before["ffmpeg"]["version"]:
         updates.append(f"FFmpeg to {after['ffmpeg']['version']}")
+    if after["deno"]["installed"] and after["deno"]["version"] != before["deno"]["version"]:
+        updates.append(f"Deno to {after['deno']['version']}")
 
     if updates:
         summary = f"Updated {' and '.join(updates)}"
-    elif after["yt_dlp"]["installed"] and after["ffmpeg"]["installed"]:
+    elif after["yt_dlp"]["installed"] and after["ffmpeg"]["installed"] and after["deno"]["installed"]:
         summary = "All tools are up to date"
     else:
-        missing = [name for name, key in (("yt-dlp", "yt_dlp"), ("FFmpeg", "ffmpeg")) if not after[key]["installed"]]
+        missing = [
+            name
+            for name, key in (("yt-dlp", "yt_dlp"), ("FFmpeg", "ffmpeg"), ("Deno", "deno"))
+            if not after[key]["installed"]
+        ]
         summary = f"Check complete ({', '.join(missing)} not detected)"
 
     return {
@@ -1257,7 +1504,8 @@ def handle_update_tools(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-DEFAULT_SELF_UPDATE_ZIP_URL = "https://github.com/eumr04/MyDvid-Local-Downloader/archive/refs/heads/main.zip"
+GITHUB_UPDATE_REPO = "eumr04/MyDvid-Local-Downloader"
+DEFAULT_SELF_UPDATE_ZIP_URL = f"https://github.com/{GITHUB_UPDATE_REPO}/archive/refs/heads/main.zip"
 PRESERVED_UPDATE_PATHS = {
     "native_host/config.json",
     "native_host/host.bat",
@@ -1357,10 +1605,9 @@ def apply_update_from_zip(zip_path: str, install_root: str, extract_parent_dir: 
                 tmp_dest = f"{dest_file}.{uuid.uuid4().hex}.upd.tmp"
                 try:
                     shutil.copyfile(src_file, tmp_dest)
-                    os.replace(tmp_dest, dest_file)
-                except Exception:
+                    atomic_replace_with_retry(tmp_dest, dest_file)
+                finally:
                     _safe_unlink(tmp_dest)
-                    raise
 
         pycache_dir = os.path.join(abs_install, "native_host", "__pycache__")
         if os.path.isdir(pycache_dir):
@@ -1390,7 +1637,13 @@ def apply_update_from_zip(zip_path: str, install_root: str, extract_parent_dir: 
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def handle_self_update(msg: dict[str, Any]) -> dict[str, Any]:
+def handle_self_update(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    if _has_active_download_job(cfg):
+        return {
+            "ok": False,
+            "error": "Cannot update extension while a download is in progress.",
+        }
+
     raw_url = msg.get("zip_url") if "zip_url" in msg else msg.get("zipUrl")
     zip_url = str(raw_url or "").strip() or DEFAULT_SELF_UPDATE_ZIP_URL
 
@@ -1398,12 +1651,18 @@ def handle_self_update(msg: dict[str, Any]) -> dict[str, Any]:
         zip_url = validate_http_url(zip_url, allow_empty=False)
         parsed = urllib.parse.urlsplit(zip_url)
         host_lower = (parsed.hostname or "").lower()
-        if parsed.scheme.lower() != "https" or not (
-            host_lower == "github.com"
-            or host_lower.endswith(".github.com")
-            or host_lower.endswith(".githubusercontent.com")
-        ):
-            return {"ok": False, "error": "Update URL must point to a trusted GitHub HTTPS host."}
+        unquoted_path = urllib.parse.unquote(parsed.path or "")
+        if ".." in (parsed.path or "") or "\\" in (parsed.path or "") or ".." in unquoted_path or "\\" in unquoted_path:
+            return {"ok": False, "error": "Invalid update archive URL path."}
+        path_lower = unquoted_path.lower()
+        repo_slug = GITHUB_UPDATE_REPO.lower()
+        allowed_repo_url = (
+            (host_lower == "github.com" and path_lower.startswith((f"/{repo_slug}/releases/download/", f"/{repo_slug}/archive/")))
+            or (host_lower == "api.github.com" and path_lower.startswith(f"/repos/{repo_slug}/zipball/"))
+            or (host_lower == "codeload.github.com" and path_lower.startswith(f"/{repo_slug}/"))
+        )
+        if parsed.scheme.lower() != "https" or not allowed_repo_url:
+            return {"ok": False, "error": f"Update URL must belong to https://github.com/{GITHUB_UPDATE_REPO}."}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1434,10 +1693,16 @@ def handle_self_update(msg: dict[str, Any]) -> dict[str, Any]:
 # Request Dispatch
 # ---------------------------------------------------------------------------
 def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
-    refresh_windows_path()
+    action = msg.get("action", "")
+    if action == "get_jobs":
+        return handle_get_jobs()
+    if action == "dismiss_job":
+        return handle_dismiss_job(msg)
+
+    if action in BINARY_DEPENDENT_ACTIONS:
+        refresh_windows_path()
     cfg = load_config()
     raw_cfg = load_raw_config()
-    action = msg.get("action", "")
 
     if action == "ping":
         yt_dlp_bin = resolve_binary("yt-dlp", cfg)
@@ -1454,7 +1719,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {
             "ok": True,
-            "version": "1.0.0",
+            "version": "1.2.0",
             "jsRuntime": detect_js_runtime(cfg),
             "downloadDir": resolve_download_dir(cfg),
             "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
@@ -1477,16 +1742,10 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
         return handle_update_tools(cfg)
 
     if action == "self_update":
-        return handle_self_update(msg)
-
-    if action == "get_jobs":
-        return handle_get_jobs()
+        return handle_self_update(msg, cfg)
 
     if action == "cancel_job":
         return handle_cancel_job(msg, cfg)
-
-    if action == "dismiss_job":
-        return handle_dismiss_job(msg)
 
     if action == "probe":
         return probe_available_heights(msg, cfg)
@@ -1565,8 +1824,14 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
         }
 
         job_json_path = os.path.join(job_dir, "job.json")
-        with open(job_json_path, "w", encoding="utf-8") as f:
-            json.dump(job_spec, f, indent=2, ensure_ascii=False)
+        job_json_tmp = f"{job_json_path}.{uuid.uuid4().hex}.tmp"
+        try:
+            with open(job_json_tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(job_spec, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            atomic_replace_with_retry(job_json_tmp, job_json_path)
+        finally:
+            _safe_unlink(job_json_tmp)
 
         # Support test/dry-run mode during automated verification without popping a GUI window
         if msg.get("dryRun") is True:
@@ -1586,30 +1851,46 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
         )
         display_title = (title_hint or target_url or "Video")[:300]
 
+        seed_payload = {
+            "job_id": job_id,
+            "pid": 0,
+            "title": display_title,
+            "quality": display_quality,
+            "status": "starting",
+            "percent": 0.0,
+            "speed": "",
+            "eta": "",
+            "size": "",
+            "error": "",
+            "download_dir": effective_download_dir,
+            "output_dir": "",
+            "tracked_files": [],
+            "final_path": "",
+            "updated_at": time.time(),
+        }
+
         # Pre-seed per-job JSON state as 'starting' before spawning runner so immediate polls never race
-        write_live_job_atomic(
-            live_jobs_dir,
-            job_id,
-            {
-                "job_id": job_id,
-                "pid": 0,
-                "title": display_title,
-                "quality": display_quality,
-                "status": "starting",
-                "percent": 0.0,
-                "speed": "",
-                "eta": "",
-                "size": "",
-                "error": "",
-                "download_dir": effective_download_dir,
-                "output_dir": "",
-                "tracked_files": [],
-                "final_path": "",
-                "updated_at": time.time(),
-            },
-        )
+        write_live_job_atomic(live_jobs_dir, job_id, seed_payload)
         try:
-            launch_mode = spawn_detached_runner(job_id, cfg)
+            launch_mode, runner_pid = spawn_detached_runner(job_id, cfg)
+            if runner_pid > 0:
+                status_file = os.path.join(live_jobs_dir, f"{job_id}.json")
+                should_record_pid = True
+                if os.path.isfile(status_file):
+                    try:
+                        with open(status_file, "r", encoding="utf-8") as sf:
+                            existing_state = json.load(sf)
+                        if (
+                            isinstance(existing_state, dict)
+                            and str(existing_state.get("status") or "").lower() != "starting"
+                        ):
+                            should_record_pid = False
+                    except Exception:
+                        pass
+                if should_record_pid:
+                    seed_payload["pid"] = runner_pid
+                    seed_payload["updated_at"] = time.time()
+                    write_live_job_atomic(live_jobs_dir, job_id, seed_payload)
         except Exception as spawn_exc:
             write_live_job_atomic(
                 live_jobs_dir,

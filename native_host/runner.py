@@ -82,6 +82,9 @@ _CURRENT_QUALITY_LABEL: str = "best"
 _CURRENT_SELECTED_META_PATH: str = ""
 _RUNTIME_QUALITY_SYNCED: bool = False
 _LAST_PROGRESS_WRITE_TS: float = 0.0
+_DOWNLOAD_PASS_COUNT: int = 0
+_PRIMARY_STREAM_COMPLETED: bool = False
+_SEEN_DOWNLOAD_DESTS: set[str] = set()
 _LIVE_STATE: dict[str, Any] = {
     "status": "starting",
     "percent": 0.0,
@@ -99,7 +102,8 @@ YT_PROGRESS_SIZE_RE = re.compile(r"\bof\s+(?:~\s*)?([0-9.]+\s*[KMGTP]?i?B)\b", r
 YT_PROGRESS_SPEED_RE = re.compile(r"\bat\s+([0-9.]+\s*[KMGTP]?i?B/s)\b", re.IGNORECASE)
 YT_PROGRESS_ETA_RE = re.compile(r"\bETA\s+([0-9:]+)\b", re.IGNORECASE)
 YT_STAGE_MERGING_RE = re.compile(r"\[(?:Merger|ExtractAudio|VideoRemuxer|Fixup[^\]]*)\]", re.IGNORECASE)
-YT_DEST_PATH_RE = re.compile(r"\[(?:download|ExtractAudio)\]\s+Destination:\s+(.+)$", re.IGNORECASE)
+YT_DL_DEST_PATH_RE = re.compile(r"\[download\]\s+Destination:\s+(.+)$", re.IGNORECASE)
+YT_EXTRACT_DEST_PATH_RE = re.compile(r"\[ExtractAudio\]\s+Destination:\s+(.+)$", re.IGNORECASE)
 YT_MERGER_PATH_RE = re.compile(r'\[Merger\]\s+Merging formats into\s+(?:"([^"]+)"|(.+))$', re.IGNORECASE)
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -210,6 +214,47 @@ def _read_existing_status_on_disk(status_path: str) -> str:
     return ""
 
 
+def _safe_unlink_file(path: str) -> None:
+    try:
+        if path and (os.path.isfile(path) or os.path.islink(path)):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def atomic_replace_with_retry(
+    tmp_path: str,
+    target_path: str,
+    retries: int = 5,
+    delay_sec: float = 0.025,
+) -> None:
+    try:
+        for attempt in range(retries + 1):
+            try:
+                os.replace(tmp_path, target_path)
+                return
+            except PermissionError:
+                if attempt >= retries:
+                    raise
+                time.sleep(delay_sec * (attempt + 1))
+    finally:
+        _safe_unlink_file(tmp_path)
+
+
+def check_cancelled_on_disk() -> bool:
+    global _FINAL_STATUS_WRITTEN
+    if _ABORT_EVENT.is_set():
+        return True
+    with _STATUS_LOCK:
+        status_path = _CURRENT_STATUS_PATH
+        if status_path and os.path.isfile(status_path):
+            if _read_existing_status_on_disk(status_path) == "cancelled":
+                _FINAL_STATUS_WRITTEN = True
+                _ABORT_EVENT.set()
+                return True
+    return _ABORT_EVENT.is_set()
+
+
 def _add_tracked_file_locked(raw_path: str) -> bool:
     cleaned = str(raw_path or "").strip().strip('"')
     if not cleaned:
@@ -253,7 +298,7 @@ def write_job_status(
         job_id = _CURRENT_JOB_ID
         if not status_path or not job_id:
             return
-        if _FINAL_STATUS_WRITTEN and status != "completed":
+        if _FINAL_STATUS_WRITTEN:
             return
 
         added_tracked = _add_tracked_file_locked(tracked_file) if tracked_file else False
@@ -279,9 +324,10 @@ def write_job_status(
                 _LIVE_STATE["size"] = str(size).strip()
             return
 
-        if status in ("failed", "starting", "downloading", "merging") and os.path.isfile(status_path):
+        if status != "cancelled" and os.path.isfile(status_path):
             if _read_existing_status_on_disk(status_path) == "cancelled":
                 _FINAL_STATUS_WRITTEN = True
+                _ABORT_EVENT.set()
                 return
 
         if percent is not None:
@@ -322,18 +368,20 @@ def write_job_status(
             "updated_at": now,
         }
 
+        tmp_path = f"{status_path}.{uuid.uuid4().hex}.tmp"
         try:
             os.makedirs(os.path.dirname(status_path), exist_ok=True)
-            tmp_path = f"{status_path}.{uuid.uuid4().hex}.tmp"
             with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
                 f.write("\n")
-            os.replace(tmp_path, status_path)
+            atomic_replace_with_retry(tmp_path, status_path)
             _LAST_PROGRESS_WRITE_TS = now
             if status in ("completed", "failed", "cancelled"):
                 _FINAL_STATUS_WRITTEN = True
         except OSError:
             pass
+        finally:
+            _safe_unlink_file(tmp_path)
 
 
 def _resolve_video_tier_from_dims(raw_height: Any, raw_width: Any) -> int:
@@ -393,6 +441,7 @@ def sync_runtime_selected_quality() -> None:
 
 
 def parse_yt_dlp_progress_line(raw_line: str) -> None:
+    global _DOWNLOAD_PASS_COUNT, _PRIMARY_STREAM_COMPLETED
     clean = ANSI_ESCAPE_RE.sub("", raw_line or "").strip()
     if not clean:
         return
@@ -400,11 +449,27 @@ def parse_yt_dlp_progress_line(raw_line: str) -> None:
     if not _RUNTIME_QUALITY_SYNCED:
         sync_runtime_selected_quality()
 
-    dest_match = YT_DEST_PATH_RE.search(clean)
-    if dest_match:
-        dest_path = dest_match.group(1).strip()
+    dl_dest_match = YT_DL_DEST_PATH_RE.search(clean)
+    if dl_dest_match:
+        dest_path = dl_dest_match.group(1).strip()
+        norm_dest = os.path.normcase(os.path.abspath(dest_path.strip('"')))
+        if norm_dest and norm_dest not in _SEEN_DOWNLOAD_DESTS:
+            _SEEN_DOWNLOAD_DESTS.add(norm_dest)
+            _DOWNLOAD_PASS_COUNT += 1
         next_status = "downloading" if _LIVE_STATE.get("status") == "starting" else str(_LIVE_STATE.get("status") or "downloading")
         write_job_status(next_status, tracked_file=dest_path)
+        return
+
+    extract_dest_match = YT_EXTRACT_DEST_PATH_RE.search(clean)
+    if extract_dest_match:
+        dest_path = extract_dest_match.group(1).strip()
+        write_job_status(
+            "merging",
+            percent=max(float(_LIVE_STATE.get("percent") or 0.0), 99.0),
+            speed="",
+            eta="",
+            tracked_file=dest_path,
+        )
         return
 
     merger_match = YT_MERGER_PATH_RE.search(clean)
@@ -431,24 +496,37 @@ def parse_yt_dlp_progress_line(raw_line: str) -> None:
     pct_match = YT_PROGRESS_PCT_RE.search(clean)
     if pct_match:
         try:
-            pct = float(pct_match.group(1))
+            raw_pct = float(pct_match.group(1))
         except ValueError:
-            pct = float(_LIVE_STATE.get("percent") or 0.0)
+            raw_pct = float(_LIVE_STATE.get("percent") or 0.0)
         size_m = YT_PROGRESS_SIZE_RE.search(clean)
         speed_m = YT_PROGRESS_SPEED_RE.search(clean)
         eta_m = YT_PROGRESS_ETA_RE.search(clean)
+
+        existing_size = str(_LIVE_STATE.get("size") or "")
+        if _DOWNLOAD_PASS_COUNT >= 2 and _PRIMARY_STREAM_COMPLETED:
+            effective_pct = max(float(_LIVE_STATE.get("percent") or 0.0), min(raw_pct, 99.0))
+            next_size = existing_size if existing_size else (size_m.group(1).replace(" ", "") if size_m else "")
+        else:
+            if _DOWNLOAD_PASS_COUNT <= 1 and raw_pct >= 100.0:
+                _PRIMARY_STREAM_COMPLETED = True
+            effective_pct = min(raw_pct, 99.0) if raw_pct >= 100.0 else raw_pct
+            next_size = size_m.group(1).replace(" ", "") if size_m else existing_size
+
         write_job_status(
             "downloading",
-            percent=pct,
-            size=size_m.group(1).replace(" ", "") if size_m else _LIVE_STATE.get("size", ""),
-            speed=speed_m.group(1).replace(" ", "") if speed_m else ("" if pct >= 100.0 else _LIVE_STATE.get("speed", "")),
-            eta=eta_m.group(1) if eta_m else ("" if pct >= 100.0 else _LIVE_STATE.get("eta", "")),
-            min_interval_sec=0.0 if pct >= 100.0 else 0.25,
+            percent=effective_pct,
+            size=next_size,
+            speed=speed_m.group(1).replace(" ", "") if speed_m else ("" if raw_pct >= 100.0 else _LIVE_STATE.get("speed", "")),
+            eta=eta_m.group(1) if eta_m else ("" if raw_pct >= 100.0 else _LIVE_STATE.get("eta", "")),
+            min_interval_sec=0.0 if raw_pct >= 100.0 else 0.25,
         )
         return
 
     if "has already been downloaded" in clean.lower():
-        write_job_status("downloading", percent=100.0, speed="", eta="")
+        if _DOWNLOAD_PASS_COUNT <= 1:
+            _PRIMARY_STREAM_COMPLETED = True
+        write_job_status("downloading", percent=max(float(_LIVE_STATE.get("percent") or 0.0), 99.0), speed="", eta="")
 
 
 def derive_completed_title(final_path: str, fallback_title: str) -> str:
@@ -960,13 +1038,6 @@ def build_format_selector_args(
         ]
     if height_match:
         height_cap = max(144, min(4320, int(height_match.group(1))))
-        fmt = (
-            f"bv*[height<={height_cap}]+ba/"
-            f"b[height<={height_cap}]/"
-            f"bv*[height<=?{height_cap}]+ba/"
-            f"b[height<=?{height_cap}]/"
-            f"wv*+ba/w"
-        )
         sort_expr = (
             f"res:{height_cap},vcodec:h264,vcodec:vp9,acodec:aac"
             if height_cap > 1080
@@ -974,7 +1045,7 @@ def build_format_selector_args(
         )
         return [
             "-f",
-            fmt,
+            "bv*+ba/b",
             "-S",
             sort_expr,
             "--merge-output-format",
@@ -1171,14 +1242,15 @@ def ensure_mp4_audio_compatibility(staged_files: list[str], cfg: dict[str, Any])
                         quality=quality,
                         min_interval_sec=0.0,
                     )
-        if not re.search(r"Stream #\d+:\d+.*Audio:\s*(opus|vorbis|flac)\b", info, re.IGNORECASE):
+        audio_codecs = re.findall(r"Stream #\d+:\d+[^\r\n]*Audio:\s*([A-Za-z0-9_.-]+)", info, re.IGNORECASE)
+        if not audio_codecs or all(c.lower() in ("aac", "mp3") for c in audio_codecs):
             continue
 
         write_job_status("merging", percent=max(float(_LIVE_STATE.get("percent") or 0.0), 99.0), speed="", eta="")
         print(f"\n{C_CYAN}[MyDvid]{C_RESET} Converting non-standard MP4 audio track to AAC (video stream copied untouched)...")
         temp_out = f"{mp4_path}.aac_remux.mp4"
-        remux_rc, _, _ = run_managed_process(
-            [
+        try:
+            base_cmd = [
                 ffmpeg_exe,
                 "-y",
                 "-hide_banner",
@@ -1187,30 +1259,59 @@ def ensure_mp4_audio_compatibility(staged_files: list[str], cfg: dict[str, Any])
                 "-stats",
                 "-i",
                 mp4_path,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-                temp_out,
-            ],
-            capture_pipes=False,
-        )
-        if remux_rc == 0 and not _ABORT_EVENT.is_set() and os.path.isfile(temp_out):
-            os.replace(temp_out, mp4_path)
-            print(f"{C_GREEN}[MyDvid]{C_RESET} Audio remuxed to AAC cleanly.")
-        elif os.path.exists(temp_out):
-            try:
-                os.remove(temp_out)
-            except OSError:
-                pass
+            ]
+            remux_rc, _, _ = run_managed_process(
+                [
+                    *base_cmd,
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "0:a?",
+                    "-map",
+                    "0:s?",
+                    "-dn",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-c:s",
+                    "mov_text",
+                    "-movflags",
+                    "+faststart",
+                    temp_out,
+                ],
+                capture_pipes=False,
+            )
+            if remux_rc != 0 and not _ABORT_EVENT.is_set():
+                _safe_unlink_file(temp_out)
+                remux_rc, _, _ = run_managed_process(
+                    [
+                        *base_cmd,
+                        "-map",
+                        "0:v",
+                        "-map",
+                        "0:a?",
+                        "-dn",
+                        "-sn",
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-movflags",
+                        "+faststart",
+                        temp_out,
+                    ],
+                    capture_pipes=False,
+                )
+            if remux_rc == 0 and not _ABORT_EVENT.is_set() and os.path.isfile(temp_out):
+                atomic_replace_with_retry(temp_out, mp4_path)
+                print(f"{C_GREEN}[MyDvid]{C_RESET} Audio remuxed to AAC cleanly.")
+        finally:
+            _safe_unlink_file(temp_out)
 
 
 def move_single_file_collision_safe(src_path: str, dest_dir: str) -> str:
@@ -1301,22 +1402,18 @@ def _reveal_file_via_win32_shell(clean_dest: str) -> bool:
     import ctypes
     from ctypes import wintypes
 
+    COINIT_APARTMENTTHREADED = 0x2
+
     ole32 = ctypes.windll.ole32
     shell32 = ctypes.windll.shell32
 
-    ole32.CoInitialize.argtypes = [wintypes.LPVOID]
-    ole32.CoInitialize.restype = ctypes.c_long
+    ole32.CoInitializeEx.argtypes = [wintypes.LPVOID, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
     ole32.CoUninitialize.argtypes = []
     ole32.CoUninitialize.restype = None
 
-    shell32.SHParseDisplayName.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.LPVOID,
-        ctypes.POINTER(ctypes.c_void_p),
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    shell32.SHParseDisplayName.restype = ctypes.c_long
+    shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
 
     shell32.SHOpenFolderAndSelectItems.argtypes = [
         ctypes.c_void_p,
@@ -1329,29 +1426,82 @@ def _reveal_file_via_win32_shell(clean_dest: str) -> bool:
     shell32.ILFree.argtypes = [ctypes.c_void_p]
     shell32.ILFree.restype = None
 
-    hr_com = ole32.CoInitialize(None)
+    hr_com = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
     com_initialized = hr_com in (0, 1)  # S_OK or S_FALSE
-    pidl = ctypes.c_void_p()
+    pidl = None
     try:
-        hr_parse = shell32.SHParseDisplayName(
-            os.path.abspath(clean_dest), None, ctypes.byref(pidl), 0, None
-        )
-        if hr_parse != 0 or not pidl.value:
+        pidl = shell32.ILCreateFromPathW(os.path.abspath(clean_dest))
+        if not pidl:
             return False
         hr_open = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
-        return hr_open == 0
+        if hr_open == 0:
+            time.sleep(1.2)
+            return True
+        return False
     finally:
-        if pidl.value:
+        if pidl:
             shell32.ILFree(pidl)
         if com_initialized:
             ole32.CoUninitialize()
 
 
+def _launch_explorer_detached(target_path: str, *, select_file: bool = False) -> bool:
+    if sys.platform != "win32":
+        return False
+    clean_path = os.path.normpath(os.path.abspath(target_path))
+    if clean_path.startswith("\\\\?\\"):
+        clean_path = clean_path[4:]
+
+    win_dir = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    explorer_exe = os.path.join(win_dir, "explorer.exe")
+    if not os.path.isfile(explorer_exe):
+        explorer_exe = shutil.which("explorer.exe") or ""
+    if not explorer_exe or not os.path.isfile(explorer_exe):
+        return False
+
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+    startupinfo.wShowWindow = 1  # SW_SHOWNORMAL
+
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    for flags in (breakaway | new_group, new_group, 0):
+        try:
+            if select_file:
+                cmd_arg: Any = f'"{explorer_exe}" /select,"{clean_path}"'
+                subprocess.Popen(
+                    cmd_arg,
+                    executable=explorer_exe,
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=flags,
+                )
+            else:
+                subprocess.Popen(
+                    [explorer_exe, clean_path],
+                    shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=flags,
+                )
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def reveal_downloaded_output(moved_files: list[str], download_dir: str) -> str | None:
     """
     Reveal the finished download in Windows Explorer and highlight the exact file
-    via native Win32 Shell API (`SHParseDisplayName` + `SHOpenFolderAndSelectItems`),
-    falling back cleanly to opening download_dir via `os.startfile`.
+    using a detached explorer.exe /select process (or Win32 Shell API for comma paths),
+    falling back cleanly to opening download_dir detached.
     NEVER launches or plays the downloaded media file itself.
     """
     if sys.platform != "win32":
@@ -1362,6 +1512,8 @@ def reveal_downloaded_output(moved_files: list[str], download_dir: str) -> str |
         clean_dest = os.path.normpath(os.path.abspath(final_dest_path))
         if clean_dest.startswith("\\\\?\\"):
             clean_dest = clean_dest[4:]
+        if "," not in clean_dest and _launch_explorer_detached(clean_dest, select_file=True):
+            return "select"
         try:
             if _reveal_file_via_win32_shell(clean_dest):
                 return "select"
@@ -1370,6 +1522,8 @@ def reveal_downloaded_output(moved_files: list[str], download_dir: str) -> str |
 
     resolved_dir = os.path.normpath(os.path.abspath(download_dir)) if download_dir else ""
     if resolved_dir and os.path.isdir(resolved_dir):
+        if _launch_explorer_detached(resolved_dir, select_file=False):
+            return "folder"
         try:
             os.startfile(resolved_dir)
             return "folder"
@@ -1448,6 +1602,7 @@ def main() -> int:
     global _CURRENT_JOB_ID, _CURRENT_JOB_DIR, _CURRENT_STAGING_DIR, _CURRENT_DOWNLOAD_DIR
     global _CURRENT_STATUS_PATH, _CURRENT_TITLE_HINT, _CURRENT_QUALITY_LABEL
     global _CURRENT_SELECTED_META_PATH, _RUNTIME_QUALITY_SYNCED, _FINAL_STATUS_WRITTEN
+    global _DOWNLOAD_PASS_COUNT, _PRIMARY_STREAM_COMPLETED, _SEEN_DOWNLOAD_DESTS
 
     init_windows_console()
 
@@ -1466,6 +1621,9 @@ def main() -> int:
 
     _FINAL_STATUS_WRITTEN = False
     _RUNTIME_QUALITY_SYNCED = False
+    _DOWNLOAD_PASS_COUNT = 0
+    _PRIMARY_STREAM_COMPLETED = False
+    _SEEN_DOWNLOAD_DESTS.clear()
     _CURRENT_JOB_ID = job_id
     _CURRENT_JOB_DIR = job_dir
     _CURRENT_SELECTED_META_PATH = os.path.join(job_dir, "selected_format.txt")
@@ -1542,39 +1700,42 @@ def main() -> int:
             )
             return 0
 
-        exit_code, ytdlp_output, _ = run_managed_process(
-            cmd,
-            combine_output=True,
-            on_output_line=parse_yt_dlp_progress_line,
-        )
-        sync_runtime_selected_quality()
-        write_last_download_log(cmd, exit_code, ytdlp_output, job_id=job_id)
+        if check_cancelled_on_disk():
+            exit_code = 130
+        else:
+            exit_code, ytdlp_output, _ = run_managed_process(
+                cmd,
+                combine_output=True,
+                on_output_line=parse_yt_dlp_progress_line,
+            )
+            sync_runtime_selected_quality()
+            write_last_download_log(cmd, exit_code, ytdlp_output, job_id=job_id)
 
-        if exit_code == 0 and not _ABORT_EVENT.is_set():
-            staged_files = collect_staged_output_files(job_staging_dir, completed_list_path)
-            if job.get("quality") != "mp3":
-                ensure_mp4_audio_compatibility(staged_files, cfg)
-            if not _ABORT_EVENT.is_set():
-                moved_files = move_staged_outputs_to_final(staged_files, download_dir)
-                if moved_files:
-                    primary_final = moved_files[0]
-                    resolved_title = derive_completed_title(primary_final, _CURRENT_TITLE_HINT)
-                    write_job_status(
-                        "completed",
-                        title=resolved_title,
-                        percent=100.0,
-                        speed="",
-                        eta="",
-                        final_path=primary_final,
-                        download_dir=download_dir,
-                    )
-                else:
-                    exit_code = 1
-                    failure_reason = "yt-dlp finished without producing a media file."
-                    write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
-        elif not _ABORT_EVENT.is_set():
-            failure_reason = extract_yt_dlp_error(ytdlp_output, exit_code)
-            write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
+            if exit_code == 0 and not check_cancelled_on_disk():
+                staged_files = collect_staged_output_files(job_staging_dir, completed_list_path)
+                if job.get("quality") != "mp3" and job.get("streamRole") != "audio":
+                    ensure_mp4_audio_compatibility(staged_files, cfg)
+                if not check_cancelled_on_disk():
+                    moved_files = move_staged_outputs_to_final(staged_files, download_dir)
+                    if moved_files:
+                        primary_final = moved_files[0]
+                        resolved_title = derive_completed_title(primary_final, _CURRENT_TITLE_HINT)
+                        write_job_status(
+                            "completed",
+                            title=resolved_title,
+                            percent=100.0,
+                            speed="",
+                            eta="",
+                            final_path=primary_final,
+                            download_dir=download_dir,
+                        )
+                    else:
+                        exit_code = 1
+                        failure_reason = "yt-dlp finished without producing a media file."
+                        write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
+            elif not check_cancelled_on_disk():
+                failure_reason = extract_yt_dlp_error(ytdlp_output, exit_code)
+                write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
 
     except KeyboardInterrupt:
         _ABORT_EVENT.set()

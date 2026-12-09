@@ -5,16 +5,16 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 
 ---
 
-## What's New in v1.1.0
+## What's New in v1.2.0
 
-- **Zero-Terminal Multi-Download Progress UI & Toolbar Badge:** Runs `yt-dlp` and `FFmpeg` silently in the background (`CREATE_NO_WINDOW`) with concurrent **"Active Downloads"** cards inside the popup (animated progress bar, percentage, speed, ETA, `✕` cancel/dismiss) and live toolbar badge progress (`44%`, or `2·44%` for concurrent jobs).
+- **Zero-Terminal Multi-Download Progress UI & Toolbar Badge:** Runs `yt-dlp` and `FFmpeg` silently in the background (`CREATE_NO_WINDOW`) with concurrent **"Active Downloads"** cards inside the popup (animated progress bar, percentage, speed, ETA, `✕` cancel/dismiss, and click-to-reveal on completed cards), persistent `connectNative` polling while jobs are active, and live toolbar badge progress (`44%`, or `2·44%` for concurrent jobs).
 - **Zero-Input Fixed Extension ID & Automatic `Deno` + `FFmpeg` Setup:** `setup.bat` / `install.ps1` automatically provisions Python 3.13, `yt-dlp`, `FFmpeg` (with direct zip fallback), and `Deno` (for YouTube EJS challenges) while locking Native Messaging to the fixed Extension ID (`ngdlfplnglbaaeapjkoapondmjojamie`) without manual ID copying.
-- **Native Windows `H.264 / VP9 + AAC` Compatibility:** Sorts formats with `-S "res,vcodec:h264,acodec:aac"` (up to 1080p) and `-S "res,vcodec:h264,vcodec:vp9,acodec:aac"` (2K/4K/Auto-Best) and remuxes non-AAC MP4 audio to AAC with zero video re-encoding (`-c:v copy`).
+- **Landscape & Portrait Resolution Capping + Hardened MP4 Remuxing:** Uses `yt-dlp`'s native `-S res:<cap>` sorting (`vcodec:h264,acodec:aac` up to 1080p; `vcodec:h264,vcodec:vp9,acodec:aac` for 2K/4K/Auto-Best) across both 16:9 landscape and 9:16 portrait videos, keeps audio-only (`mp3`) extraction isolated, and remuxes non-AAC/MP3 MP4 audio to AAC (`-c:v copy`, `mov_text` subtitles with automatic `-sn` fallback).
 - **Always-Visible Dual-Option UI & Optimistic Stream Capture:**
-  - **Option 1 (`OPTION 1 · DETECTED STREAMS`):** Immediately retains captured `.m3u8` / `.mpd` manifests (including cookie-gated streams), enriches `HLS MASTER` (`#EXT-X-STREAM-INF`) vs `HLS VARIANT` (`#EXTINF`) metadata asynchronously, and collapses individual variants underneath confirmed masters.
+  - **Option 1 (`OPTION 1 · DETECTED STREAMS`):** Immediately retains captured `.m3u8` / `.mpd` manifests (including cookie-gated streams), enriches `HLS MASTER` (`#EXT-X-STREAM-INF`) vs `HLS VARIANT` (`#EXTINF`) metadata asynchronously, and sorts captured streams into a flat prioritized list with `MASTER` playlists highlighted first.
   - **Option 2 (`PAGE EXTRACTOR` / `OPTION 2 · PAGE EXTRACTOR`):** Always-visible sky-blue extractor card for supported sites, automatically elevated to the top when no streams are detected.
-- **Clean Cancellation & Notifications:** Cancelling an active download (`✕`) terminates the entire `runner.py` / `yt-dlp` / `FFmpeg` process tree, purges leftover `.part`, `-Frag*`, `.ytdl`, `.temp.*`, and unmerged `.f*` files, fires a **Download Cancelled** toast notification, and keeps the `Cancelled` card visible for 5 seconds (or until dismissed).
-- **Built-in Engine & Tools Checker/Updater:** One-click **Check & Update Tools** inside **Settings (`⚙`)** displays live `yt-dlp` and `FFmpeg` versions and updates them cleanly when no downloads are active.
+- **Clean Cancellation, Early-Cancel Guard & Detached Explorer Reveal:** Cancelling an active download (`✕`) tracks child PIDs immediately from launch, terminates the entire `runner.py` / `yt-dlp` / `FFmpeg` process tree, purges leftover `.part`, `-Frag*`, `.ytdl`, `.temp.*`, and unmerged `.f*` files, fires a **Download Cancelled** toast notification, and auto-hides completed/cancelled popup cards after 5 seconds (while retaining job status on disk for 90s for MV3 wakeups). Completed notifications and cards reveal/highlight the exact downloaded file in Windows Explorer via a detached breakaway process.
+- **Built-in Engine & Tools Checker/Updater:** One-click **Check & Update Tools** inside **Settings (`⚙`)** displays live `yt-dlp`, `FFmpeg`, and `Deno` versions and updates them cleanly when no downloads are active, alongside repository-pinned extension self-updates.
 
 ---
 
@@ -28,7 +28,7 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 - **App-Bound-Encryption Safe Cookies:** Collects domain-scoped + CHIPS (`partitionKey`) cookies via `chrome.cookies` into a short-lived, ACL-restricted Netscape cookiejar (`%LOCALAPPDATA%\MyDvidExt\jobs\<uuid>\cookies.txt`), avoiding Windows Chromium v127+ DPAPI database lock/encryption errors.
 - **Atomic Staging, Status Toasts & Clean Cancel Purge:**
   - Downloads run silently inside isolated per-job staging folders (`%LOCALAPPDATA%\MyDvidExt\staging\<job_id>\`) with atomic progress JSON updates (`%LOCALAPPDATA%\MyDvid\jobs\<job_id>.json`), verify/remux non-AAC MP4 audio with `-c:v copy`, and move completed files atomically (collision-safe) to your configured download folder.
-  - Fires real **Download Complete**, **Download Failed**, and **Download Cancelled** browser notifications (click a completion toast to open the download folder) and optionally highlights the finished file in Windows Explorer (`SHOpenFolderAndSelectItems`)—never auto-playing or executing media files.
+  - Fires real **Download Complete**, **Download Failed**, and **Download Cancelled** browser notifications (click a completion toast or completed card to reveal/highlight the file in Explorer) and optionally auto-opens Explorer on finish (`explorer /select` / `SHOpenFolderAndSelectItems`)—never auto-playing or executing media files.
   - Clicking `✕` on an active job terminates the process tree via `taskkill /F /T`, deletes `.part`, `-Frag*`, `.ytdl`, `.temp.*`, and unmerged intermediate files, and auto-hides completed/cancelled cards after 5 seconds (or immediately via `✕` dismiss).
 - **Guided In-Popup Onboarding:** Automatically detects whether the local Companion Host is registered; if missing, presents a built-in setup card with one-click download and live **Retry Connection** recovery.
 
@@ -106,7 +106,7 @@ All paths in `native_host/config.json` support Windows environment variable expa
 
 ## Uninstallation
 
-To remove all `HKCU` Native Messaging registry entries, generated host files, and temporary `%LOCALAPPDATA%\MyDvidExt` caches:
+To remove all `HKCU` Native Messaging registry entries, generated host files, temporary `%LOCALAPPDATA%\MyDvidExt` / `%LOCALAPPDATA%\MyDvid` caches, and the `%LOCALAPPDATA%\MyDvid\bin` User `Path` entry:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1

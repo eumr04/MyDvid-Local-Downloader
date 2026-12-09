@@ -260,7 +260,7 @@ function extractVariantResolutionHint(text, urlResolutionHint) {
  * Classifies HLS MASTER only when #EXT-X-STREAM-INF is present, and HLS VARIANT
  * when #EXTINF is present.
  */
-async function probeAndClassifyManifest(rawUrl, protocol, { referer, userAgent, urlResolutionHint } = {}) {
+async function probeAndClassifyManifest(rawUrl, protocol, { referer, urlResolutionHint } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MANIFEST_FETCH_TIMEOUT_MS);
   try {
@@ -275,9 +275,6 @@ async function probeAndClassifyManifest(rawUrl, protocol, { referer, userAgent, 
     if (referer && /^https?:\/\//i.test(referer)) {
       fetchOpts.referrer = referer;
       fetchOpts.referrerPolicy = "unsafe-url";
-    }
-    if (userAgent && typeof userAgent === "string" && userAgent.trim()) {
-      fetchOpts.headers = { "User-Agent": userAgent.trim() };
     }
 
     const res = await fetch(rawUrl, fetchOpts);
@@ -666,7 +663,6 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 
         const verified = await probeAndClassifyManifest(details.url, meta.protocol, {
           referer,
-          userAgent,
           urlResolutionHint: meta.resolutionHint
         });
         if (!verified) {
@@ -806,6 +802,28 @@ async function collectSessionCookies({ pageUrl, targetUrl, referer, storeId, cap
     }
   }
 
+  let targetHost = "";
+  let isHttps = false;
+  if (targetUrl) {
+    try {
+      const targetParsed = new URL(targetUrl);
+      targetHost = targetParsed.hostname.toLowerCase().replace(/\.$/, "");
+      isHttps = targetParsed.protocol === "https:";
+    } catch {
+      targetHost = "";
+    }
+  }
+
+  function cookieMatchesTargetHost(cookie, host) {
+    if (!host || !cookie || !cookie.domain) return false;
+    const cleanDom = String(cookie.domain).toLowerCase().replace(/^\.+/, "").replace(/\.$/, "");
+    if (!cleanDom) return false;
+    if (cookie.hostOnly) {
+      return host === cleanDom;
+    }
+    return host === cleanDom || host.endsWith(`.${cleanDom}`);
+  }
+
   const normalized = [];
   const seenNamesOnTarget = new Set();
 
@@ -822,34 +840,29 @@ async function collectSessionCookies({ pageUrl, targetUrl, referer, storeId, cap
       name: c.name,
       value: c.value
     });
-    seenNamesOnTarget.add(c.name);
+    if (cookieMatchesTargetHost(c, targetHost)) {
+      seenNamesOnTarget.add(c.name);
+    }
   }
 
-  if (capturedCookieHeader && targetUrl) {
-    try {
-      const targetParsed = new URL(targetUrl);
-      const targetHost = targetParsed.hostname;
-      const isHttps = targetParsed.protocol === "https:";
-      const pairs = capturedCookieHeader.split(";");
-      for (const pair of pairs) {
-        const eqIdx = pair.indexOf("=");
-        if (eqIdx <= 0) continue;
-        const name = pair.slice(0, eqIdx).trim();
-        const value = pair.slice(eqIdx + 1).trim();
-        if (!name || seenNamesOnTarget.has(name)) continue;
-        normalized.push({
-          domain: targetHost,
-          includeSubdomains: false,
-          path: "/",
-          secure: isHttps,
-          expirationDate: 0,
-          name,
-          value
-        });
-        seenNamesOnTarget.add(name);
-      }
-    } catch {
-      // ignore malformed targetUrl
+  if (capturedCookieHeader && targetHost) {
+    const pairs = capturedCookieHeader.split(";");
+    for (const pair of pairs) {
+      const eqIdx = pair.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const name = pair.slice(0, eqIdx).trim();
+      const value = pair.slice(eqIdx + 1).trim();
+      if (!name || seenNamesOnTarget.has(name)) continue;
+      normalized.push({
+        domain: targetHost,
+        includeSubdomains: false,
+        path: "/",
+        secure: isHttps,
+        expirationDate: 0,
+        name,
+        value
+      });
+      seenNamesOnTarget.add(name);
     }
   }
 
@@ -883,6 +896,86 @@ function sendToNativeHost(payload) {
   });
 }
 
+let pollNativePort = null;
+const pollPendingQueue = [];
+
+function disconnectPollNativePort() {
+  while (pollPendingQueue.length > 0) {
+    const pending = pollPendingQueue.shift();
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, portDisconnected: true, error: "Native polling port closed." });
+    }
+  }
+  if (pollNativePort) {
+    const portToClose = pollNativePort;
+    pollNativePort = null;
+    try {
+      portToClose.disconnect();
+    } catch {
+      // ignore disconnect error
+    }
+  }
+}
+
+function ensurePollNativePort() {
+  if (pollNativePort) return pollNativePort;
+  const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  port.onMessage.addListener((msg) => {
+    const pending = pollPendingQueue.shift();
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending.resolve(msg || { ok: false, error: "Empty response from Native Host." });
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (pollNativePort === port) {
+      pollNativePort = null;
+    }
+    while (pollPendingQueue.length > 0) {
+      const pending = pollPendingQueue.shift();
+      if (pending) {
+        clearTimeout(pending.timer);
+        pending.resolve({ ok: false, portDisconnected: true, error: "Native polling port disconnected." });
+      }
+    }
+  });
+  pollNativePort = port;
+  return port;
+}
+
+async function sendPollNativeRequest(payload) {
+  const portRes = await new Promise((resolve) => {
+    try {
+      const port = ensurePollNativePort();
+      const entry = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = pollPendingQueue.indexOf(entry);
+          if (idx >= 0) pollPendingQueue.splice(idx, 1);
+          disconnectPollNativePort();
+          resolve({ ok: false, portDisconnected: true, error: "Native polling port timed out." });
+        }, 6000)
+      };
+      pollPendingQueue.push(entry);
+      port.postMessage(payload);
+    } catch (err) {
+      disconnectPollNativePort();
+      resolve({
+        ok: false,
+        portDisconnected: true,
+        error: err && err.message ? err.message : String(err)
+      });
+    }
+  });
+
+  if (portRes && portRes.portDisconnected) {
+    return sendToNativeHost(payload);
+  }
+  return portRes;
+}
+
 // ---------------------------------------------------------------------------
 // Active Download Job Polling, Completion/Failure Notifications & Click Reveal
 // ---------------------------------------------------------------------------
@@ -892,15 +985,19 @@ let jobPollTimer = null;
 let jobPollInFlight = false;
 let consecutivePollErrors = 0;
 
-async function recordNotificationFolder(notifId, downloadDir) {
-  notifFolderCache.set(notifId, downloadDir || "");
+async function recordNotificationFolder(notifId, { downloadDir = "", finalPath = "" } = {}) {
+  const entry = {
+    downloadDir: String(downloadDir || "").trim(),
+    finalPath: String(finalPath || "").trim()
+  };
+  notifFolderCache.set(notifId, entry);
   await withSessionLock(async () => {
     const stored = await chrome.storage.session.get(NOTIF_FOLDERS_STORAGE_KEY);
     const mapObj =
       stored && stored[NOTIF_FOLDERS_STORAGE_KEY] && typeof stored[NOTIF_FOLDERS_STORAGE_KEY] === "object"
         ? { ...stored[NOTIF_FOLDERS_STORAGE_KEY] }
         : {};
-    mapObj[notifId] = { downloadDir: downloadDir || "", createdAt: Date.now() };
+    mapObj[notifId] = { ...entry, createdAt: Date.now() };
 
     // Cap stored notification entries to the 30 most recent
     const entries = Object.entries(mapObj);
@@ -915,34 +1012,48 @@ async function recordNotificationFolder(notifId, downloadDir) {
 }
 
 async function consumeNotificationFolder(notifId) {
-  let foundDir = null;
+  let foundEntry = null;
   if (notifFolderCache.has(notifId)) {
-    foundDir = notifFolderCache.get(notifId);
+    foundEntry = notifFolderCache.get(notifId);
     notifFolderCache.delete(notifId);
   }
   await withSessionLock(async () => {
     const stored = await chrome.storage.session.get(NOTIF_FOLDERS_STORAGE_KEY);
     const mapObj = stored && stored[NOTIF_FOLDERS_STORAGE_KEY];
     if (mapObj && typeof mapObj === "object" && Object.prototype.hasOwnProperty.call(mapObj, notifId)) {
-      if (foundDir === null) {
-        foundDir = (mapObj[notifId] && mapObj[notifId].downloadDir) || "";
+      if (foundEntry === null) {
+        const storedVal = mapObj[notifId];
+        if (typeof storedVal === "string") {
+          foundEntry = { downloadDir: storedVal, finalPath: "" };
+        } else if (storedVal && typeof storedVal === "object") {
+          foundEntry = {
+            downloadDir: String(storedVal.downloadDir || ""),
+            finalPath: String(storedVal.finalPath || "")
+          };
+        }
       }
       delete mapObj[notifId];
       await chrome.storage.session.set({ [NOTIF_FOLDERS_STORAGE_KEY]: mapObj });
     }
   });
-  return foundDir;
+  if (typeof foundEntry === "string") {
+    return { downloadDir: foundEntry, finalPath: "" };
+  }
+  return foundEntry || { downloadDir: "", finalPath: "" };
 }
 
-function notifyDownloadToast({ title, message, openFolderDir = null }) {
+function notifyDownloadToast({ title, message, openFolderDir = null, finalPath = "" }) {
   try {
     if (!chrome.notifications || typeof chrome.notifications.create !== "function") {
       return null;
     }
-    const prefix = openFolderDir !== null ? "mydvid_done_" : "mydvid_info_";
+    const prefix = openFolderDir !== null || finalPath ? "mydvid_done_" : "mydvid_info_";
     const notifId = `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    if (openFolderDir !== null) {
-      void recordNotificationFolder(notifId, openFolderDir);
+    if (openFolderDir !== null || finalPath) {
+      void recordNotificationFolder(notifId, {
+        downloadDir: openFolderDir || "",
+        finalPath: finalPath || ""
+      });
     }
     chrome.notifications.create(
       notifId,
@@ -985,6 +1096,7 @@ function stopJobPolling() {
   }
   consecutivePollErrors = 0;
   syncJobPollAlarm(false);
+  disconnectPollNativePort();
 }
 
 function scheduleJobPoll(delayMs = JOB_POLL_INTERVAL_MS) {
@@ -1050,7 +1162,8 @@ async function processPolledJobs(jobs) {
           notificationsToFire.push({
             title: "Download Complete",
             message: doneTitle,
-            openFolderDir: folderDir
+            openFolderDir: folderDir,
+            finalPath: String(job.final_path || "").trim()
           });
         }
       } else if (status === "failed") {
@@ -1122,7 +1235,7 @@ async function pollActiveDownloadJobs() {
   jobPollInFlight = true;
 
   try {
-    const res = await sendToNativeHost({ action: "get_jobs" });
+    const res = await sendPollNativeRequest({ action: "get_jobs" });
 
     if (!res || !res.ok || !Array.isArray(res.jobs)) {
       consecutivePollErrors += 1;
@@ -1163,10 +1276,13 @@ if (chrome.notifications && chrome.notifications.onClicked) {
     }
     (async () => {
       try {
-        const folderDir = await consumeNotificationFolder(notificationId);
+        const info = await consumeNotificationFolder(notificationId);
         const payload = { action: "open_folder" };
-        if (typeof folderDir === "string" && folderDir.trim()) {
-          payload.download_dir = folderDir.trim();
+        if (info && typeof info.downloadDir === "string" && info.downloadDir.trim()) {
+          payload.download_dir = info.downloadDir.trim();
+        }
+        if (info && typeof info.finalPath === "string" && info.finalPath.trim()) {
+          payload.final_path = info.finalPath.trim();
         }
         await sendToNativeHost(payload);
         if (chrome.notifications && typeof chrome.notifications.clear === "function") {
@@ -1228,7 +1344,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         });
 
         const extractorPriority = isExtractorPriorityUrl(pageUrl || "");
-        const defaultSendCookies = !isYouTubeUrl(pageUrl || "");
+        const defaultSendCookies = true;
 
         if (IS_CWS_BUILD && isStoreBlockedYouTubeUrl(pageUrl || "")) {
           safeSendResponse(sendResponse, {
@@ -1480,6 +1596,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (typeof message.downloadDir === "string" && message.downloadDir.trim()) {
           payload.download_dir = message.downloadDir.trim();
         }
+        const rawFinal = message.finalPath || message.final_path;
+        if (typeof rawFinal === "string" && rawFinal.trim()) {
+          payload.final_path = rawFinal.trim();
+        }
         const result = await sendToNativeHost(payload);
         safeSendResponse(sendResponse, { ...result, extensionId: chrome.runtime.id });
       } catch (err) {
@@ -1619,6 +1739,54 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (jobId) {
           cancelledJobIds.delete(jobId);
         }
+        safeSendResponse(sendResponse, {
+          ok: false,
+          error: err && err.message ? err.message : String(err),
+          extensionId: chrome.runtime.id
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "DISMISS_JOB") {
+    (async () => {
+      const jobId = String(message.jobId || message.job_id || "").trim();
+      try {
+        if (jobId) {
+          cancelledJobIds.delete(jobId);
+          await withSessionLock(async () => {
+            const stored = await chrome.storage.session.get(ACTIVE_JOBS_STORAGE_KEY);
+            const activeJobs =
+              stored && stored[ACTIVE_JOBS_STORAGE_KEY] && typeof stored[ACTIVE_JOBS_STORAGE_KEY] === "object"
+                ? { ...stored[ACTIVE_JOBS_STORAGE_KEY] }
+                : null;
+            if (activeJobs && Object.prototype.hasOwnProperty.call(activeJobs, jobId)) {
+              delete activeJobs[jobId];
+              await chrome.storage.session.set({ [ACTIVE_JOBS_STORAGE_KEY]: activeJobs });
+            }
+          });
+        }
+        const res = await sendToNativeHost({ action: "dismiss_job", job_id: jobId });
+        safeSendResponse(sendResponse, { ...res, extensionId: chrome.runtime.id });
+      } catch (err) {
+        safeSendResponse(sendResponse, {
+          ok: false,
+          error: err && err.message ? err.message : String(err),
+          extensionId: chrome.runtime.id
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "SELF_UPDATE") {
+    (async () => {
+      try {
+        const zipUrl = String(message.zipUrl || message.zip_url || "").trim();
+        const res = await sendToNativeHost({ action: "self_update", zip_url: zipUrl });
+        safeSendResponse(sendResponse, { ...res, extensionId: chrome.runtime.id });
+      } catch (err) {
         safeSendResponse(sendResponse, {
           ok: false,
           error: err && err.message ? err.message : String(err),
