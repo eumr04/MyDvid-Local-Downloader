@@ -2,6 +2,13 @@
 
 All notable changes to **MyDvid Local Downloader** are documented in this file.
 
+## [1.3.1] - 2026-12-14
+
+### Added & Fixed
+- **Network-Resilient Download Recovery:** Preserves partial `.part` staging files on internet disconnects (`--socket-timeout 10` + `--continue`), pauses active jobs as `paused_offline` while freezing the queue, auto-resumes across MV3 Service Worker sleep cycles upon reconnection (`gstatic.com/generate_204` verification + staggered resume), and adds manual Resume/Retry (`↻`) controls on paused and failed cards.
+- **Tiered Automatic Garbage Collection:** Automatically cleans up orphaned staging folders after `15m`, abandoned `failed` jobs after `2h`, and abandoned `paused_offline` jobs after `6h`.
+- **Queue Thread Restore & Full Reset:** Restores `preQueueThreads` (defaulting to `8`) across UI and `native_host/config.json` when turning **Download Queue Mode** OFF, and upgrades Settings **Reset** to perform a full end-to-end reset (`reset_config`).
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

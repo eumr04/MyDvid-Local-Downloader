@@ -41,9 +41,12 @@ DEFAULT_STAGING_DIR_RAW = r"%LOCALAPPDATA%\MyDvidExt\staging"
 
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling
 STALE_JOB_MAX_AGE_SEC = 3600         # Sweep orphaned job dirs older than 1 hour
-COMPLETED_JOB_TTL_SEC = 90            # Retain completed job JSON on disk for 90s for MV3 alarm wakeups
+ORPHAN_STAGING_TTL_SECONDS = 15 * 60 # 15 minutes for orphaned staging dirs
+FAILED_JOB_TTL_SECONDS = 2 * 3600    # 2 hours for failed jobs
+PAUSED_OFFLINE_TTL_SECONDS = 6 * 3600  # 6 hours for paused_offline jobs
+COMPLETED_JOB_TTL_SEC = 90           # Retain completed job JSON on disk for 90s for MV3 alarm wakeups
 CANCELLED_JOB_TTL_SEC = 5            # Auto-remove cancelled job cards after 5 seconds
-FINISHED_JOB_TTL_SEC = 90            # Delete failed job JSON files older than 90 seconds
+_LAST_ORPHAN_STAGING_SWEEP_TS = 0.0
 STATIC_QUALITIES = {"best", "mp3", "variant_locked"}
 DYNAMIC_HEIGHT_RE = re.compile(r"^(\d{3,4})p$")
 JOB_ID_RE = re.compile(r"^(?:job_\d+_[0-9a-f]{6}|[0-9a-f]{32})$")
@@ -55,7 +58,7 @@ RESERVED_WIN_NAMES = {
 }
 ALLOWED_MODES = {"stream", "extractor"}
 ALLOWED_ROLES = {"", "master", "variant", "audio", "stream"}
-BINARY_DEPENDENT_ACTIONS = {"ping", "probe", "download", "get_tools_status", "update_tools"}
+BINARY_DEPENDENT_ACTIONS = {"ping", "probe", "download", "resume_job", "get_tools_status", "update_tools"}
 MIN_THREADS = 1
 MAX_THREADS = 16
 DEFAULT_THREADS = 8
@@ -551,11 +554,12 @@ def handle_get_jobs() -> dict[str, Any]:
                 pass
             continue
 
-        if status == "failed" and (now - updated_at) > FINISHED_JOB_TTL_SEC:
-            try:
-                os.remove(entry.path)
-            except OSError:
-                pass
+        if status == "failed" and (now - updated_at) > FAILED_JOB_TTL_SECONDS:
+            _purge_expired_job_artifacts(jid, live_jobs_dir)
+            continue
+
+        if status == "paused_offline" and (now - updated_at) > PAUSED_OFFLINE_TTL_SECONDS:
+            _purge_expired_job_artifacts(jid, live_jobs_dir)
             continue
 
         try:
@@ -564,6 +568,15 @@ def handle_get_jobs() -> dict[str, Any]:
             pct = 0.0
         pct = max(0.0, min(100.0, pct))
 
+        try:
+            dl_bytes = max(0, int(data.get("downloaded_bytes") or 0))
+        except (TypeError, ValueError):
+            dl_bytes = 0
+        try:
+            tot_bytes = max(0, int(data.get("total_bytes") or 0))
+        except (TypeError, ValueError):
+            tot_bytes = 0
+
         jobs_out.append({
             "job_id": jid,
             "pid": pid,
@@ -571,14 +584,22 @@ def handle_get_jobs() -> dict[str, Any]:
             "quality": str(data.get("quality") or "best"),
             "status": status,
             "percent": round(pct, 1),
+            "progress": round(pct, 1),
             "speed": str(data.get("speed") or ""),
             "eta": str(data.get("eta") or ""),
             "size": str(data.get("size") or ""),
+            "downloaded_bytes": dl_bytes,
+            "total_bytes": tot_bytes,
             "error": str(data.get("error") or ""),
             "download_dir": str(data.get("download_dir") or ""),
             "final_path": str(data.get("final_path") or ""),
             "updated_at": updated_at,
         })
+
+    global _LAST_ORPHAN_STAGING_SWEEP_TS
+    if (now - _LAST_ORPHAN_STAGING_SWEEP_TS) >= 60.0:
+        _LAST_ORPHAN_STAGING_SWEEP_TS = now
+        sweep_orphan_staging_dirs()
 
     jobs_out.sort(key=lambda j: j.get("job_id", ""), reverse=True)
     return {"ok": True, "jobs": jobs_out}
@@ -754,7 +775,109 @@ def handle_cancel_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
     return {"ok": True, "job_id": job_id, "title": title, "status": "cancelled"}
 
 
-def handle_dismiss_job(msg: dict[str, Any]) -> dict[str, Any]:
+def _resolve_staging_root(cfg: dict[str, Any] | None = None) -> str:
+    loaded = cfg if cfg is not None else load_config()
+    raw_staging_root = loaded.get("staging_dir") or DEFAULT_STAGING_DIR_RAW
+    return os.path.abspath(os.path.expandvars(os.path.expanduser(raw_staging_root)))
+
+
+def _purge_expired_job_artifacts(job_id: str, live_jobs_dir: str, cfg: dict[str, Any] | None = None) -> None:
+    if not job_id or not JOB_ID_RE.match(job_id):
+        return
+    loaded = cfg if cfg is not None else load_config()
+    try:
+        dl_dir = resolve_download_dir(loaded)
+    except Exception:
+        dl_dir = ""
+    abs_dl = os.path.normcase(os.path.abspath(dl_dir)) if dl_dir else ""
+
+    staging_root = _resolve_staging_root(loaded)
+    stage_dir = os.path.join(staging_root, job_id)
+    if os.path.isdir(stage_dir):
+        if not abs_dl or os.path.normcase(os.path.abspath(stage_dir)) != abs_dl:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+    jobs_root = get_jobs_root()
+    job_dir = os.path.join(jobs_root, job_id)
+    if os.path.isdir(job_dir):
+        if not abs_dl or os.path.normcase(os.path.abspath(job_dir)) != abs_dl:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    _safe_unlink(os.path.join(live_jobs_dir, f"{job_id}.json"))
+
+
+def sweep_orphan_staging_dirs(cfg: dict[str, Any] | None = None) -> None:
+    loaded = cfg if cfg is not None else load_config()
+    staging_root = _resolve_staging_root(loaded)
+    if not staging_root or not os.path.isdir(staging_root):
+        return
+    jobs_root = get_jobs_root()
+    live_jobs_dir = get_live_jobs_dir()
+    try:
+        dl_dir = resolve_download_dir(loaded)
+    except Exception:
+        dl_dir = ""
+    abs_dl = os.path.normcase(os.path.abspath(dl_dir)) if dl_dir else ""
+    now = time.time()
+    try:
+        for entry in os.scandir(staging_root):
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            entry_abs = os.path.normcase(os.path.abspath(entry.path))
+            if abs_dl and entry_abs == abs_dl:
+                continue
+            has_job_spec = os.path.isfile(os.path.join(jobs_root, entry.name, "job.json"))
+            has_status = os.path.isfile(os.path.join(live_jobs_dir, f"{entry.name}.json"))
+            if has_job_spec or has_status:
+                continue
+            try:
+                if (now - entry.stat(follow_symlinks=False).st_mtime) > ORPHAN_STAGING_TTL_SECONDS:
+                    shutil.rmtree(entry.path, ignore_errors=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def get_preserved_job_ids(live_jobs_dir: str) -> set[str]:
+    preserved: set[str] = set()
+    if not live_jobs_dir or not os.path.isdir(live_jobs_dir):
+        return preserved
+    now = time.time()
+    try:
+        for entry in os.scandir(live_jobs_dir):
+            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".json"):
+                continue
+            jid = entry.name[:-5]
+            if not JOB_ID_RE.match(jid):
+                continue
+            try:
+                with open(entry.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    continue
+                status = str(data.get("status") or "").lower()
+                try:
+                    updated_at = float(data.get("updated_at") or 0.0)
+                except (TypeError, ValueError):
+                    updated_at = 0.0
+                if updated_at <= 0.0:
+                    updated_at = entry.stat(follow_symlinks=False).st_mtime
+                age = max(0.0, now - updated_at)
+                if status in ("starting", "downloading", "merging"):
+                    preserved.add(jid)
+                elif status == "failed" and age <= FAILED_JOB_TTL_SECONDS:
+                    preserved.add(jid)
+                elif status == "paused_offline" and age <= PAUSED_OFFLINE_TTL_SECONDS:
+                    preserved.add(jid)
+            except Exception:
+                continue
+    except OSError:
+        pass
+    return preserved
+
+
+def handle_dismiss_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     raw_id = msg.get("job_id") if "job_id" in msg else msg.get("jobId")
     job_id = str(raw_id or "").strip()
     if not JOB_ID_RE.match(job_id):
@@ -762,15 +885,191 @@ def handle_dismiss_job(msg: dict[str, Any]) -> dict[str, Any]:
 
     live_jobs_dir = get_live_jobs_dir()
     job_path = os.path.join(live_jobs_dir, f"{job_id}.json")
+
+    data: dict[str, Any] = {}
+    if os.path.isfile(job_path):
+        try:
+            with open(job_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+        except Exception:
+            data = {}
+
+    status = str(data.get("status") or "").lower()
+    if status != "completed":
+        tracked_files = data.get("tracked_files") if isinstance(data.get("tracked_files"), list) else []
+        output_dir = str(data.get("output_dir") or "").strip()
+        download_dir = str(data.get("download_dir") or "").strip()
+        if tracked_files:
+            purge_cancelled_tracked_files(tracked_files, output_dir=output_dir, download_dir=download_dir)
+
+        jobs_root = get_jobs_root()
+        ephemeral_job_dir = os.path.join(jobs_root, job_id)
+        if os.path.isdir(ephemeral_job_dir):
+            shutil.rmtree(ephemeral_job_dir, ignore_errors=True)
+
+        raw_staging_root = cfg.get("staging_dir") or DEFAULT_STAGING_DIR_RAW
+        staging_root = os.path.abspath(os.path.expandvars(os.path.expanduser(raw_staging_root)))
+        ephemeral_stage_dir = os.path.join(staging_root, job_id)
+        if os.path.isdir(ephemeral_stage_dir):
+            shutil.rmtree(ephemeral_stage_dir, ignore_errors=True)
+
     _safe_unlink(job_path)
     return {"ok": True, "job_id": job_id}
 
 
+def handle_resume_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    raw_id = msg.get("jobId") if "jobId" in msg else msg.get("job_id")
+    job_id = str(raw_id or "").strip()
+    if not JOB_ID_RE.match(job_id):
+        return {"ok": False, "error": "Invalid job_id."}
+
+    jobs_root = get_jobs_root()
+    live_jobs_dir = get_live_jobs_dir()
+    job_dir = os.path.join(jobs_root, job_id)
+    job_json_path = os.path.join(job_dir, "job.json")
+    if not os.path.isfile(job_json_path):
+        return {"ok": False, "error": "Saved job specification not found; cannot resume."}
+
+    try:
+        with open(job_json_path, "r", encoding="utf-8") as f:
+            job_spec = json.load(f)
+        if not isinstance(job_spec, dict):
+            return {"ok": False, "error": "Invalid saved job specification."}
+    except Exception as exc:
+        return {"ok": False, "error": f"Failed to read saved job specification: {exc}"}
+
+    if msg.get("threads") is not None:
+        validated_threads = validate_threads(msg.get("threads"))
+        if job_spec.get("threads") != validated_threads:
+            job_spec["threads"] = validated_threads
+            job_json_tmp = f"{job_json_path}.{uuid.uuid4().hex}.tmp"
+            try:
+                with open(job_json_tmp, "w", encoding="utf-8", newline="\n") as f:
+                    json.dump(job_spec, f, indent=2, ensure_ascii=False)
+                    f.write("\n")
+                atomic_replace_with_retry(job_json_tmp, job_json_path)
+            finally:
+                _safe_unlink(job_json_tmp)
+
+    status_file = os.path.join(live_jobs_dir, f"{job_id}.json")
+    existing_state: dict[str, Any] = {}
+    if os.path.isfile(status_file):
+        try:
+            with open(status_file, "r", encoding="utf-8") as sf:
+                loaded = json.load(sf)
+                if isinstance(loaded, dict):
+                    existing_state = loaded
+        except Exception:
+            existing_state = {}
+
+    existing_status = str(existing_state.get("status") or "").lower()
+    try:
+        existing_pid = int(existing_state.get("pid") or 0)
+    except (TypeError, ValueError):
+        existing_pid = 0
+    if existing_status in ("starting", "downloading", "merging") and existing_pid > 0 and is_process_running(existing_pid):
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "jobId": job_id,
+            "alreadyRunning": True,
+            "title": str(existing_state.get("title") or job_spec.get("titleHint") or "Video"),
+            "downloadDir": str(existing_state.get("download_dir") or resolve_download_dir(cfg, job_spec.get("downloadDir"))),
+        }
+
+    raw_staging_root = cfg.get("staging_dir") or DEFAULT_STAGING_DIR_RAW
+    staging_root = os.path.abspath(os.path.expandvars(os.path.expanduser(raw_staging_root)))
+    job_staging_dir = os.path.join(staging_root, job_id)
+    os.makedirs(job_staging_dir, exist_ok=True)
+
+    effective_download_dir = str(
+        existing_state.get("download_dir")
+        or resolve_download_dir(cfg, job_spec.get("downloadDir"))
+    ).strip()
+    display_title = str(
+        existing_state.get("title")
+        or job_spec.get("titleHint")
+        or job_spec.get("targetUrl")
+        or "Video"
+    )[:300]
+    raw_q = str(job_spec.get("quality") or "best")
+    vres = str(job_spec.get("variantResolution") or "")
+    display_quality = str(
+        existing_state.get("quality")
+        or (vres if (raw_q == "variant_locked" and vres) else raw_q)
+    )
+    try:
+        prev_pct = max(0.0, min(100.0, float(existing_state.get("percent") or 0.0)))
+    except (TypeError, ValueError):
+        prev_pct = 0.0
+
+    seed_payload = {
+        "job_id": job_id,
+        "pid": 0,
+        "title": display_title,
+        "quality": display_quality,
+        "status": "starting",
+        "percent": round(prev_pct, 1),
+        "progress": round(prev_pct, 1),
+        "speed": "",
+        "eta": "",
+        "size": str(existing_state.get("size") or ""),
+        "downloaded_bytes": int(existing_state.get("downloaded_bytes") or 0),
+        "total_bytes": int(existing_state.get("total_bytes") or 0),
+        "error": "",
+        "download_dir": effective_download_dir,
+        "output_dir": str(existing_state.get("output_dir") or job_staging_dir),
+        "tracked_files": existing_state.get("tracked_files") if isinstance(existing_state.get("tracked_files"), list) else [],
+        "final_path": "",
+        "updated_at": time.time(),
+    }
+    write_live_job_atomic(live_jobs_dir, job_id, seed_payload)
+
+    try:
+        launch_mode, runner_pid = spawn_detached_runner(job_id, cfg)
+        if runner_pid > 0:
+            should_record_pid = True
+            if os.path.isfile(status_file):
+                try:
+                    with open(status_file, "r", encoding="utf-8") as sf:
+                        cur = json.load(sf)
+                    if isinstance(cur, dict) and str(cur.get("status") or "").lower() != "starting":
+                        should_record_pid = False
+                except Exception:
+                    pass
+            if should_record_pid:
+                seed_payload["pid"] = runner_pid
+                seed_payload["updated_at"] = time.time()
+                write_live_job_atomic(live_jobs_dir, job_id, seed_payload)
+    except Exception as spawn_exc:
+        seed_payload["status"] = "failed"
+        seed_payload["error"] = str(spawn_exc)[:240]
+        seed_payload["updated_at"] = time.time()
+        write_live_job_atomic(live_jobs_dir, job_id, seed_payload)
+        return {"ok": False, "error": str(spawn_exc)[:240]}
+
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "jobId": job_id,
+        "title": display_title,
+        "terminal": launch_mode,
+        "downloadDir": effective_download_dir,
+    }
+
+
 def sweep_stale_jobs(jobs_root: str) -> None:
     now = time.time()
+    live_jobs_dir = get_live_jobs_dir()
+    preserved_ids = get_preserved_job_ids(live_jobs_dir)
+    sweep_orphan_staging_dirs()
     try:
         for entry in os.scandir(jobs_root):
             if not entry.is_dir():
+                continue
+            if entry.name in preserved_ids:
                 continue
             try:
                 if (now - entry.stat().st_mtime) > STALE_JOB_MAX_AGE_SEC:
@@ -1270,6 +1569,22 @@ def handle_open_folder(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
     return {"ok": True, "path": target_dir}
 
 
+def handle_reset_config() -> dict[str, Any]:
+    raw_cfg = load_raw_config()
+    raw_cfg["download_dir"] = DEFAULT_DOWNLOAD_DIR_RAW
+    raw_cfg["open_folder_on_finish"] = True
+    raw_cfg["concurrent_fragments"] = DEFAULT_THREADS
+    save_raw_config(raw_cfg)
+    refreshed_cfg = load_config()
+    return {
+        "ok": True,
+        "downloadDir": resolve_download_dir(refreshed_cfg),
+        "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
+        "openFolderOnFinish": bool(refreshed_cfg.get("open_folder_on_finish", True)),
+        "concurrentFragments": int(refreshed_cfg.get("concurrent_fragments") or DEFAULT_THREADS),
+    }
+
+
 def handle_update_settings(msg: dict[str, Any]) -> dict[str, Any]:
     raw_cfg = load_raw_config()
     current_cfg = load_config()
@@ -1703,7 +2018,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
     if action == "get_jobs":
         return handle_get_jobs()
     if action == "dismiss_job":
-        return handle_dismiss_job(msg)
+        return handle_dismiss_job(msg, load_config())
 
     if action in BINARY_DEPENDENT_ACTIONS:
         refresh_windows_path()
@@ -1725,7 +2040,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {
             "ok": True,
-            "version": "1.3.0",
+            "version": "1.3.1",
             "jsRuntime": detect_js_runtime(cfg),
             "downloadDir": resolve_download_dir(cfg),
             "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
@@ -1741,6 +2056,9 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
     if action in ("update_settings", "save_config"):
         return handle_update_settings(msg)
 
+    if action == "reset_config":
+        return handle_reset_config()
+
     if action == "get_tools_status":
         return handle_get_tools_status(cfg)
 
@@ -1752,6 +2070,9 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
 
     if action == "cancel_job":
         return handle_cancel_job(msg, cfg)
+
+    if action == "resume_job":
+        return handle_resume_job(msg, cfg)
 
     if action == "probe":
         return probe_available_heights(msg, cfg)

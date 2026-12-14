@@ -949,6 +949,11 @@ body {
   border-color: rgba(239, 68, 68, 0.42);
 }
 
+.download-job-card.status-paused_offline {
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.06);
+}
+
 .download-job-card.status-cancelled {
   border-color: rgba(239, 68, 68, 0.28);
   opacity: 0.85;
@@ -1000,6 +1005,7 @@ body {
   color: #93c5fd;
 }
 
+.job-resume-btn,
 .job-cancel-btn {
   width: 20px;
   height: 20px;
@@ -1016,12 +1022,19 @@ body {
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
+.job-resume-btn:hover:not(:disabled) {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.55);
+  background: var(--accent-subtle);
+}
+
 .job-cancel-btn:hover:not(:disabled) {
   color: #fca5a5;
   border-color: rgba(239, 68, 68, 0.55);
   background: var(--danger-subtle);
 }
 
+.job-resume-btn:disabled,
 .job-cancel-btn:disabled {
   opacity: 0.5;
   cursor: wait;
@@ -1054,6 +1067,11 @@ body {
   animation: none;
 }
 
+.download-job-card.status-paused_offline .job-progress-fill {
+  background: var(--warn);
+  animation: none;
+}
+
 .download-job-card.status-cancelled .job-progress-fill {
   background: rgba(239, 68, 68, 0.55);
   animation: none;
@@ -1082,6 +1100,14 @@ body {
 
 .download-job-card.status-failed .job-status-label {
   color: #fca5a5;
+}
+
+.download-job-card.status-paused_offline .job-status-label {
+  color: #fbbf24;
+}
+
+.download-job-card.status-paused_offline .job-error-text {
+  color: #fcd34d;
 }
 
 .download-job-card.status-cancelled .job-status-label {
@@ -1561,7 +1587,7 @@ body {
   color: #93c5fd;
 }
 
-#settingsPanel:not([hidden]):not(.hidden) ~ *:not(#settingsInfoTooltip) {
+#settingsPanel:not([hidden]):not(.hidden) ~ *:not(#settingsInfoTooltip):not(#statusBanner) {
   display: none !important;
 }
 

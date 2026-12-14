@@ -29,7 +29,8 @@ const DEFAULT_SETTINGS = {
   threads: 8,
   sendCookies: true,
   queueEnabled: false,
-  queueMaxConcurrent: 2
+  queueMaxConcurrent: 2,
+  preQueueThreads: null
 };
 
 /**
@@ -200,7 +201,11 @@ async function loadStoredSettings() {
           typeof saved.queueEnabled === "boolean"
             ? saved.queueEnabled
             : DEFAULT_SETTINGS.queueEnabled,
-        queueMaxConcurrent: sanitizeQueueMaxConcurrent(saved.queueMaxConcurrent)
+        queueMaxConcurrent: sanitizeQueueMaxConcurrent(saved.queueMaxConcurrent),
+        preQueueThreads:
+          saved.preQueueThreads !== null && saved.preQueueThreads !== undefined
+            ? sanitizeThreads(saved.preQueueThreads)
+            : null
       };
     } else {
       hasStoredSettings = false;
@@ -760,21 +765,44 @@ async function handleBrowseDownloadFolder() {
   }
 }
 
+let resetBtnFeedbackTimer = null;
+
 async function handleResetDownloadFolder() {
   els.resetFolderBtn.disabled = true;
+  if (resetBtnFeedbackTimer !== null) {
+    clearTimeout(resetBtnFeedbackTimer);
+    resetBtnFeedbackTimer = null;
+  }
   try {
+    userSettings = { ...DEFAULT_SETTINGS };
+    await saveStoredSettings();
+    renderSettingsControls();
+    setQualityValue(DEFAULT_SETTINGS.defaultQuality, { fromUser: false });
+    await syncQueueSettingsToBackground();
+
     const res = await chrome.runtime.sendMessage({
       type: "UPDATE_SETTINGS",
-      resetDownloadDir: true
+      resetAll: true
     });
     if (res && res.ok) {
       resolvedHostDownloadDir = res.downloadDir || "";
-      userSettings.downloadDir = "";
       updateFolderDisplay("");
-      await saveStoredSettings();
-      showStatus(`Download folder reset to default: ${resolvedHostDownloadDir || DEFAULT_DOWNLOAD_DIR_LABEL}`, "success");
+      els.resetFolderBtn.textContent = "Reset \u2713";
+      resetBtnFeedbackTimer = setTimeout(() => {
+        resetBtnFeedbackTimer = null;
+        els.resetFolderBtn.textContent = "Reset";
+      }, 1800);
+      showStatus("Settings reset to defaults", "success");
+      setTimeout(() => {
+        if (els.statusBanner.classList.contains("success")) {
+          hideStatus();
+        }
+      }, 2400);
     } else {
-      showStatus(`Reset failed: ${(res && res.error) || "Host unavailable"}`, "error");
+      showStatus(
+        `Local settings reset; host reset failed: ${(res && res.error) || "Host unavailable"}`,
+        "error"
+      );
     }
   } catch (err) {
     showStatus(`Reset error: ${err.message}`, "error");
@@ -852,7 +880,11 @@ async function syncQueueSettingsToBackground() {
       type: "UPDATE_QUEUE_SETTINGS",
       queueEnabled: Boolean(userSettings.queueEnabled),
       queueMaxConcurrent: sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent),
-      threads: sanitizeThreads(userSettings.threads)
+      threads: sanitizeThreads(userSettings.threads),
+      preQueueThreads:
+        userSettings.preQueueThreads !== null && userSettings.preQueueThreads !== undefined
+          ? sanitizeThreads(userSettings.preQueueThreads)
+          : null
     });
     if (res && res.ok) {
       if (Array.isArray(res.queuedJobs)) {
@@ -869,15 +901,26 @@ async function syncQueueSettingsToBackground() {
 }
 
 async function handleQueueEnabledToggle() {
+  const prevEnabled = Boolean(userSettings.queueEnabled);
   const nextEnabled = Boolean(els.queueEnabledToggle.checked);
   userSettings.queueEnabled = nextEnabled;
-  if (nextEnabled) {
+
+  if (!prevEnabled && nextEnabled) {
+    userSettings.preQueueThreads = sanitizeThreads(userSettings.threads);
     userSettings.threads = getRecommendedThreadsForQueue(userSettings.queueMaxConcurrent);
+  } else if (prevEnabled && !nextEnabled) {
+    const restoredThreads =
+      userSettings.preQueueThreads !== null && userSettings.preQueueThreads !== undefined
+        ? sanitizeThreads(userSettings.preQueueThreads)
+        : DEFAULT_SETTINGS.threads;
+    userSettings.threads = restoredThreads;
+    userSettings.preQueueThreads = null;
   }
+
   await saveStoredSettings();
   renderSettingsControls();
   await syncQueueSettingsToBackground();
-  if (nextEnabled) {
+  if (prevEnabled !== nextEnabled) {
     void syncThreadsToNativeHost(userSettings.threads);
   }
 }
@@ -1016,13 +1059,17 @@ function renderQueueControlBar() {
   const runningCount = lastPolledJobs.filter((j) =>
     ACTIVE_STATUS_SET.has(String((j && j.status) || "").toLowerCase())
   ).length;
+  const pausedCount = lastPolledJobs.filter(
+    (j) => String((j && j.status) || "").toLowerCase() === "paused_offline"
+  ).length;
   const waitingCount = Array.isArray(currentQueuedJobs) ? currentQueuedJobs.length : 0;
   const actualThreads = sanitizeThreads(userSettings.threads);
   const totalConns = maxConc * actualThreads;
 
   if (els.queueStatusBadge) {
-    els.queueStatusBadge.textContent =
-      `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${waitingCount} Waiting`;
+    els.queueStatusBadge.textContent = pausedCount > 0
+      ? `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${pausedCount} Paused \u00B7 ${waitingCount} Waiting`
+      : `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${waitingCount} Waiting`;
   }
   if (els.queueThreadPill) {
     els.queueThreadPill.textContent = `${actualThreads}T/vid`;
@@ -1636,6 +1683,8 @@ function formatJobStatusLabel(status) {
       return "Completed";
     case "failed":
       return "Failed";
+    case "paused_offline":
+      return "Paused \u00B7 Offline";
     case "cancelled":
       return "Cancelled";
     default:
@@ -1665,6 +1714,44 @@ function buildJobCardElement(jobId) {
 
   const qualityEl = document.createElement("span");
   qualityEl.className = "job-quality-tag";
+
+  const resumeBtn = document.createElement("button");
+  resumeBtn.type = "button";
+  resumeBtn.className = "job-resume-btn";
+  resumeBtn.title = "Resume download";
+  resumeBtn.setAttribute("aria-label", "Resume download");
+  resumeBtn.textContent = "\u21BB";
+  resumeBtn.hidden = true;
+  resumeBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    const fallbackTitle = (titleEl.textContent || "").trim();
+    clearCardHideTimer(jobId);
+    autoHiddenJobIds.delete(jobId);
+    card.dataset.actionInFlight = "1";
+    resumeBtn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "RESUME_JOB",
+        jobId,
+        job_id: jobId,
+        title: fallbackTitle
+      });
+      card.dataset.actionInFlight = "";
+      if (res && res.ok) {
+        await fetchActiveJobs();
+      } else {
+        resumeBtn.disabled = false;
+        cancelBtn.disabled = false;
+        showStatus(`Resume failed: ${(res && res.error) || "Could not resume job."}`, "error");
+      }
+    } catch (err) {
+      card.dataset.actionInFlight = "";
+      resumeBtn.disabled = false;
+      cancelBtn.disabled = false;
+      showStatus(`Resume failed: ${err.message}`, "error");
+    }
+  });
 
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
@@ -1707,7 +1794,7 @@ function buildJobCardElement(jobId) {
   });
 
   card.addEventListener("click", async (event) => {
-    if (event.target && event.target.closest(".job-cancel-btn")) return;
+    if (event.target && event.target.closest(".job-cancel-btn, .job-resume-btn")) return;
     if (String(card.dataset.jobStatus || "").toLowerCase() !== "completed") return;
     try {
       const res = await chrome.runtime.sendMessage({
@@ -1724,6 +1811,7 @@ function buildJobCardElement(jobId) {
   });
 
   actionsEl.appendChild(qualityEl);
+  actionsEl.appendChild(resumeBtn);
   actionsEl.appendChild(cancelBtn);
   topRow.appendChild(titleEl);
   topRow.appendChild(actionsEl);
@@ -1776,6 +1864,7 @@ function updateJobCardElement(card, job) {
 
   const titleEl = card.querySelector(".job-title");
   const qualityEl = card.querySelector(".job-quality-tag");
+  const resumeBtn = card.querySelector(".job-resume-btn");
   const cancelBtn = card.querySelector(".job-cancel-btn");
   const fillEl = card.querySelector(".job-progress-fill");
   const statusEl = card.querySelector(".job-status-label");
@@ -1788,10 +1877,23 @@ function updateJobCardElement(card, job) {
 
   qualityEl.textContent = formatJobQualityTag(job.quality);
 
+  const isResumable = status === "paused_offline" || status === "failed";
+  const inFlight = card.dataset.actionInFlight === "1";
+  if (resumeBtn) {
+    resumeBtn.hidden = !isResumable;
+    resumeBtn.title = status === "paused_offline" ? "Resume download" : "Retry / Resume download";
+    resumeBtn.setAttribute("aria-label", resumeBtn.title);
+    resumeBtn.disabled = inFlight;
+  }
+
   cancelBtn.hidden = false;
-  cancelBtn.title = isActive ? "Cancel download" : "Dismiss";
-  cancelBtn.setAttribute("aria-label", isActive ? "Cancel download" : "Dismiss");
-  cancelBtn.disabled = card.dataset.actionInFlight === "1";
+  cancelBtn.title = isActive
+    ? "Cancel download"
+    : isResumable
+      ? "Remove & delete partial files"
+      : "Dismiss";
+  cancelBtn.setAttribute("aria-label", cancelBtn.title);
+  cancelBtn.disabled = inFlight;
 
   fillEl.style.width = `${pct}%`;
   statusEl.textContent = formatJobStatusLabel(status);
@@ -1810,7 +1912,12 @@ function updateJobCardElement(card, job) {
   }
   metricsEl.textContent = metricParts.join(" \u2022 ");
 
-  if (status === "failed" && job.error) {
+  if (status === "paused_offline") {
+    const pausedMsg = "Waiting for internet \u2014 partial data saved";
+    errorEl.hidden = false;
+    errorEl.textContent = pausedMsg;
+    errorEl.title = String(job.error || pausedMsg);
+  } else if (status === "failed" && job.error) {
     errorEl.hidden = false;
     errorEl.textContent = String(job.error);
     errorEl.title = String(job.error);

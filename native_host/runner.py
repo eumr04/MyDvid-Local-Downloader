@@ -48,6 +48,9 @@ TEMP_ARTIFACT_RE = re.compile(
 )
 
 ABANDONED_FOLDER_MAX_AGE_SEC = 86400  # 24 hours
+ORPHAN_STAGING_TTL_SECONDS = 15 * 60   # 15 minutes for orphaned staging dirs
+FAILED_JOB_TTL_SECONDS = 2 * 3600      # 2 hours for failed jobs
+PAUSED_OFFLINE_TTL_SECONDS = 6 * 3600  # 6 hours for paused_offline jobs
 
 # Win32 Console Control Event constants
 CTRL_C_EVENT = 0
@@ -71,6 +74,7 @@ _ABORT_EVENT = threading.Event()
 _ACTIVE_PROC: subprocess.Popen[Any] | None = None
 _CONSOLE_CTRL_HANDLER_REF: Any = None
 _FINAL_STATUS_WRITTEN: bool = False
+_PRESERVE_JOB_FOR_RESUME: bool = False
 
 _CURRENT_JOB_ID: str = ""
 _CURRENT_JOB_DIR: str = ""
@@ -91,6 +95,8 @@ _LIVE_STATE: dict[str, Any] = {
     "speed": "",
     "eta": "",
     "size": "",
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
     "error": "",
     "final_path": "",
     "output_dir": "",
@@ -172,13 +178,16 @@ def terminate_active_child() -> None:
         pass
 
 
-def cleanup_ephemeral_dirs() -> None:
+def cleanup_ephemeral_dirs(force: bool = False) -> None:
     """
     Idempotent, thread-safe cleanup removing ONLY the current job's ephemeral
     cookie/metadata folder and <staging_dir>\\<job_id>\\ folder.
+    Preserves both directories when _PRESERVE_JOB_FOR_RESUME is True (unless forced).
     Never touches download_dir or any sibling job's folders.
     """
     with _CLEANUP_LOCK:
+        if _PRESERVE_JOB_FOR_RESUME and not force:
+            return
         job_id = _CURRENT_JOB_ID
         job_dir = _CURRENT_JOB_DIR
         staging_dir = _CURRENT_STAGING_DIR
@@ -212,6 +221,55 @@ def _read_existing_status_on_disk(status_path: str) -> str:
     except Exception:
         pass
     return ""
+
+
+def _read_status_and_updated_at(status_path: str) -> tuple[str, float]:
+    status = ""
+    updated_at = 0.0
+    try:
+        with open(status_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            status = str(data.get("status") or "").lower()
+            try:
+                updated_at = float(data.get("updated_at") or 0.0)
+            except (TypeError, ValueError):
+                updated_at = 0.0
+    except Exception:
+        pass
+    if updated_at <= 0.0:
+        try:
+            updated_at = os.stat(status_path, follow_symlinks=False).st_mtime
+        except OSError:
+            updated_at = time.time()
+    return status, updated_at
+
+
+def _purge_job_artifacts(
+    job_id: str,
+    staging_root: str = "",
+    jobs_root: str = "",
+    status_root: str = "",
+    download_dir: str = "",
+) -> None:
+    if not job_id or not JOB_ID_RE.match(job_id):
+        return
+    abs_dl = os.path.normcase(os.path.abspath(download_dir)) if download_dir else ""
+
+    if staging_root and os.path.isdir(staging_root):
+        cand_stage = os.path.join(staging_root, job_id)
+        if os.path.isdir(cand_stage):
+            if not abs_dl or os.path.normcase(os.path.abspath(cand_stage)) != abs_dl:
+                shutil.rmtree(cand_stage, ignore_errors=True)
+
+    if jobs_root and os.path.isdir(jobs_root):
+        cand_job = os.path.join(jobs_root, job_id)
+        if os.path.isdir(cand_job):
+            if not abs_dl or os.path.normcase(os.path.abspath(cand_job)) != abs_dl:
+                shutil.rmtree(cand_job, ignore_errors=True)
+
+    if status_root and os.path.isdir(status_root):
+        _safe_unlink_file(os.path.join(status_root, f"{job_id}.json"))
 
 
 def _safe_unlink_file(path: str) -> None:
@@ -280,6 +338,8 @@ def write_job_status(
     speed: str | None = None,
     eta: str | None = None,
     size: str | None = None,
+    downloaded_bytes: int | None = None,
+    total_bytes: int | None = None,
     final_path: str | None = None,
     error: str | None = None,
     download_dir: str | None = None,
@@ -322,6 +382,10 @@ def write_job_status(
                 _LIVE_STATE["eta"] = str(eta).strip()
             if size is not None:
                 _LIVE_STATE["size"] = str(size).strip()
+            if downloaded_bytes is not None:
+                _LIVE_STATE["downloaded_bytes"] = max(0, int(downloaded_bytes))
+            if total_bytes is not None:
+                _LIVE_STATE["total_bytes"] = max(0, int(total_bytes))
             return
 
         if status != "cancelled" and os.path.isfile(status_path):
@@ -338,6 +402,10 @@ def write_job_status(
             _LIVE_STATE["eta"] = str(eta).strip()
         if size is not None:
             _LIVE_STATE["size"] = str(size).strip()
+        if downloaded_bytes is not None:
+            _LIVE_STATE["downloaded_bytes"] = max(0, int(downloaded_bytes))
+        if total_bytes is not None:
+            _LIVE_STATE["total_bytes"] = max(0, int(total_bytes))
         if final_path is not None:
             _LIVE_STATE["final_path"] = str(final_path).strip()
         if error is not None:
@@ -350,16 +418,20 @@ def write_job_status(
         resolved_dl = download_dir if download_dir is not None else _CURRENT_DOWNLOAD_DIR
         resolved_out_dir = str(_LIVE_STATE.get("output_dir") or _CURRENT_STAGING_DIR or resolved_dl or "").strip()
 
+        pct_rounded = round(float(_LIVE_STATE["percent"]), 1)
         payload = {
             "job_id": job_id,
             "pid": os.getpid(),
             "title": str(resolved_title).strip()[:300],
             "quality": str(resolved_quality).strip()[:40],
             "status": status,
-            "percent": round(float(_LIVE_STATE["percent"]), 1),
+            "percent": pct_rounded,
+            "progress": pct_rounded,
             "speed": _LIVE_STATE["speed"],
             "eta": _LIVE_STATE["eta"],
             "size": _LIVE_STATE["size"],
+            "downloaded_bytes": int(_LIVE_STATE.get("downloaded_bytes") or 0),
+            "total_bytes": int(_LIVE_STATE.get("total_bytes") or 0),
             "error": _LIVE_STATE["error"],
             "download_dir": str(resolved_dl or "").strip(),
             "output_dir": resolved_out_dir,
@@ -376,7 +448,7 @@ def write_job_status(
                 f.write("\n")
             atomic_replace_with_retry(tmp_path, status_path)
             _LAST_PROGRESS_WRITE_TS = now
-            if status in ("completed", "failed", "cancelled"):
+            if status in ("completed", "failed", "cancelled", "paused_offline"):
                 _FINAL_STATUS_WRITTEN = True
         except OSError:
             pass
@@ -513,10 +585,15 @@ def parse_yt_dlp_progress_line(raw_line: str) -> None:
             effective_pct = min(raw_pct, 99.0) if raw_pct >= 100.0 else raw_pct
             next_size = size_m.group(1).replace(" ", "") if size_m else existing_size
 
+        total_b = _parse_size_to_bytes(next_size)
+        dl_b = int(total_b * (effective_pct / 100.0)) if total_b > 0 else int(_LIVE_STATE.get("downloaded_bytes") or 0)
+
         write_job_status(
             "downloading",
             percent=effective_pct,
             size=next_size,
+            downloaded_bytes=dl_b if dl_b > 0 else None,
+            total_bytes=total_b if total_b > 0 else None,
             speed=speed_m.group(1).replace(" ", "") if speed_m else ("" if raw_pct >= 100.0 else _LIVE_STATE.get("speed", "")),
             eta=eta_m.group(1) if eta_m else ("" if raw_pct >= 100.0 else _LIVE_STATE.get("eta", "")),
             min_interval_sec=0.0 if raw_pct >= 100.0 else 0.25,
@@ -547,7 +624,9 @@ def _on_console_ctrl_event(ctrl_type: int) -> bool:
     Win32 PHANDLER_ROUTINE invoked on a separate OS thread when the user closes
     the terminal window (CTRL_CLOSE_EVENT=2), presses Ctrl+C/Break, or logs off.
     """
+    global _PRESERVE_JOB_FOR_RESUME
     if int(ctrl_type) in HANDLED_CTRL_EVENTS:
+        _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
         reason = (
             "Download cancelled (terminal window closed)."
@@ -556,7 +635,7 @@ def _on_console_ctrl_event(ctrl_type: int) -> bool:
         )
         write_job_status("failed", error=reason)
         terminate_active_child()
-        cleanup_ephemeral_dirs()
+        cleanup_ephemeral_dirs(force=True)
         return True
     return False
 
@@ -739,6 +818,79 @@ RATE_LIMIT_FRIENDLY_MESSAGE = (
     "Rate limited by server (HTTP 429/403): Too many simultaneous requests from your IP. "
     "Lower Max Concurrent downloads or Download Threads in Settings and wait 1\u20132 minutes before retrying."
 )
+NETWORK_ERROR_RE = re.compile(
+    r"(?:NameResolutionError|Failed\s+to\s+resolve|Temporary\s+failure\s+in\s+name\s+resolution|"
+    r"ConnectionResetError|ConnectionAbortedError|WinError\s+10051|WinError\s+10054|"
+    r"WinError\s+10060|WinError\s+10065|WinError\s+11001|Network\s+is\s+unreachable|"
+    r"No\s+route\s+to\s+host|timed\s+out)",
+    re.IGNORECASE,
+)
+PAUSED_OFFLINE_MESSAGE = "Paused \u2014 waiting for internet connection..."
+
+
+def is_network_disconnect_error(output_text: str) -> bool:
+    clean_text = ANSI_ESCAPE_RE.sub("", output_text or "")
+    return bool(NETWORK_ERROR_RE.search(clean_text))
+
+
+def _parse_size_to_bytes(size_str: str) -> int:
+    if not size_str:
+        return 0
+    m = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTP]?i?B)\s*$", size_str, re.IGNORECASE)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    factors = {
+        "b": 1,
+        "kb": 1000, "kib": 1024,
+        "mb": 1000 ** 2, "mib": 1024 ** 2,
+        "gb": 1000 ** 3, "gib": 1024 ** 3,
+        "tb": 1000 ** 4, "tib": 1024 ** 4,
+        "pb": 1000 ** 5, "pib": 1024 ** 5,
+    }
+    return max(0, int(val * factors.get(unit, 1)))
+
+
+def _sum_staging_bytes(staging_dir: str) -> int:
+    if not staging_dir or not os.path.isdir(staging_dir):
+        return 0
+    total = 0
+    try:
+        for entry in os.scandir(staging_dir):
+            if entry.is_file(follow_symlinks=False):
+                try:
+                    total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def get_preserved_job_ids(status_root: str) -> set[str]:
+    preserved: set[str] = set()
+    if not status_root or not os.path.isdir(status_root):
+        return preserved
+    now = time.time()
+    try:
+        for entry in os.scandir(status_root):
+            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".json"):
+                continue
+            jid = entry.name[:-5]
+            if not JOB_ID_RE.match(jid):
+                continue
+            status, updated_at = _read_status_and_updated_at(entry.path)
+            age = max(0.0, now - updated_at)
+            if status in ("starting", "downloading", "merging"):
+                preserved.add(jid)
+            elif status == "failed" and age <= FAILED_JOB_TTL_SECONDS:
+                preserved.add(jid)
+            elif status == "paused_offline" and age <= PAUSED_OFFLINE_TTL_SECONDS:
+                preserved.add(jid)
+    except OSError:
+        pass
+    return preserved
 
 
 def extract_yt_dlp_error(output_text: str, exit_code: int) -> str:
@@ -870,10 +1022,16 @@ def sweep_abandoned_subdirs(
     current_job_id: str,
     download_dir: str,
     max_age_sec: int = ABANDONED_FOLDER_MAX_AGE_SEC,
+    preserved_ids: set[str] | None = None,
+    jobs_root: str = "",
+    status_root: str = "",
+    is_staging_root: bool = False,
 ) -> int:
     """
-    Scan parent_dir for orphaned subdirectories older than max_age_sec (default 24h),
-    strictly skipping current_job_id, newer sibling jobs (<24h), and download_dir.
+    Scan parent_dir for orphaned subdirectories:
+    - For staging_root: orphaned staging dirs lacking both jobs/<job_id>/job.json
+      and <status_root>/<job_id>.json are deleted after ORPHAN_STAGING_TTL_SECONDS (15m).
+    - Skips current_job_id, preserved resumable jobs, and download_dir.
     """
     if not parent_dir or not os.path.isdir(parent_dir):
         return 0
@@ -892,12 +1050,22 @@ def sweep_abandoned_subdirs(
                 continue
             if entry.name == current_job_id:
                 continue
+            if preserved_ids and entry.name in preserved_ids:
+                continue
             entry_abs = os.path.normcase(os.path.abspath(entry.path))
             if abs_dl and entry_abs == abs_dl:
                 continue
+
+            effective_ttl = max_age_sec
+            if is_staging_root and jobs_root and status_root:
+                has_job_spec = os.path.isfile(os.path.join(jobs_root, entry.name, "job.json"))
+                has_status = os.path.isfile(os.path.join(status_root, f"{entry.name}.json"))
+                if not has_job_spec and not has_status:
+                    effective_ttl = ORPHAN_STAGING_TTL_SECONDS
+
             try:
                 mtime = entry.stat(follow_symlinks=False).st_mtime
-                if (now - mtime) > max_age_sec:
+                if (now - mtime) > effective_ttl:
                     shutil.rmtree(entry.path, ignore_errors=True)
                     removed += 1
             except OSError:
@@ -912,10 +1080,15 @@ def sweep_abandoned_status_files(
     status_root: str,
     current_job_id: str,
     max_age_sec: int = ABANDONED_FOLDER_MAX_AGE_SEC,
+    staging_root: str = "",
+    jobs_root: str = "",
+    download_dir: str = "",
 ) -> int:
     """
-    Remove status JSON files in %LOCALAPPDATA%\\MyDvidExt\\status\\ older than 24h,
-    strictly skipping the active job's status file.
+    Enforce tiered retention on %LOCALAPPDATA%\\MyDvid\\jobs\\ status files:
+    - failed: purge status JSON + staging + job dir after FAILED_JOB_TTL_SECONDS (2h).
+    - paused_offline: purge status JSON + staging + job dir after PAUSED_OFFLINE_TTL_SECONDS (6h).
+    - completed / cancelled: remove status JSON after max_age_sec.
     """
     if not status_root or not os.path.isdir(status_root):
         return 0
@@ -930,6 +1103,27 @@ def sweep_abandoned_status_files(
                 continue
             if entry.name == active_name or entry.name.startswith(f"{active_name}."):
                 continue
+            if entry.name.endswith(".json"):
+                jid = entry.name[:-5]
+                status, updated_at = _read_status_and_updated_at(entry.path)
+                age = now - updated_at
+                if status == "failed":
+                    if age > FAILED_JOB_TTL_SECONDS:
+                        _purge_job_artifacts(jid, staging_root, jobs_root, status_root, download_dir)
+                        removed += 1
+                    continue
+                if status == "paused_offline":
+                    if age > PAUSED_OFFLINE_TTL_SECONDS:
+                        _purge_job_artifacts(jid, staging_root, jobs_root, status_root, download_dir)
+                        removed += 1
+                    continue
+                if status not in ("completed", "cancelled"):
+                    continue
+                if age > max_age_sec:
+                    _safe_unlink_file(entry.path)
+                    removed += 1
+                continue
+
             try:
                 mtime = entry.stat(follow_symlinks=False).st_mtime
                 if (now - mtime) > max_age_sec:
@@ -1111,6 +1305,9 @@ def build_yt_dlp_command(
     cmd: list[str] = [
         yt_dlp_exe,
         "--no-playlist",
+        "--socket-timeout",
+        "10",
+        "--continue",
         "-N",
         str(concurrent_fragments),
         "--retries",
@@ -1614,7 +1811,7 @@ def main() -> int:
     global _CURRENT_JOB_ID, _CURRENT_JOB_DIR, _CURRENT_STAGING_DIR, _CURRENT_DOWNLOAD_DIR
     global _CURRENT_STATUS_PATH, _CURRENT_TITLE_HINT, _CURRENT_QUALITY_LABEL
     global _CURRENT_SELECTED_META_PATH, _RUNTIME_QUALITY_SYNCED, _FINAL_STATUS_WRITTEN
-    global _DOWNLOAD_PASS_COUNT, _PRIMARY_STREAM_COMPLETED, _SEEN_DOWNLOAD_DESTS
+    global _PRESERVE_JOB_FOR_RESUME, _DOWNLOAD_PASS_COUNT, _PRIMARY_STREAM_COMPLETED, _SEEN_DOWNLOAD_DESTS
 
     init_windows_console()
 
@@ -1632,6 +1829,7 @@ def main() -> int:
     job_json_path = os.path.join(job_dir, "job.json")
 
     _FINAL_STATUS_WRITTEN = False
+    _PRESERVE_JOB_FOR_RESUME = False
     _RUNTIME_QUALITY_SYNCED = False
     _DOWNLOAD_PASS_COUNT = 0
     _PRIMARY_STREAM_COMPLETED = False
@@ -1670,23 +1868,67 @@ def main() -> int:
         _CURRENT_DOWNLOAD_DIR = download_dir
         _CURRENT_STAGING_DIR = job_staging_dir
 
+        # Preserve prior progress/bytes if resuming an existing paused_offline / failed job
+        resumed_pct = 0.0
+        resumed_size = ""
+        resumed_dl_bytes = 0
+        resumed_total_bytes = 0
+        if _CURRENT_STATUS_PATH and os.path.isfile(_CURRENT_STATUS_PATH):
+            try:
+                prev_state = load_json(_CURRENT_STATUS_PATH)
+                resumed_pct = max(0.0, min(100.0, float(prev_state.get("percent") or 0.0)))
+                resumed_size = str(prev_state.get("size") or "").strip()
+                resumed_dl_bytes = max(0, int(prev_state.get("downloaded_bytes") or 0))
+                resumed_total_bytes = max(0, int(prev_state.get("total_bytes") or 0))
+                prev_tracked = prev_state.get("tracked_files")
+                if isinstance(prev_tracked, list):
+                    for tf in prev_tracked:
+                        _add_tracked_file_locked(str(tf))
+            except Exception:
+                pass
+
         write_job_status(
             "starting",
             title=_CURRENT_TITLE_HINT,
             quality=_CURRENT_QUALITY_LABEL,
-            percent=0.0,
+            percent=resumed_pct,
             speed="",
             eta="",
-            size="",
+            size=resumed_size,
+            downloaded_bytes=resumed_dl_bytes,
+            total_bytes=resumed_total_bytes,
             download_dir=download_dir,
             output_dir=job_staging_dir,
         )
 
-        # Startup sweep: remove abandoned staging, cookie, & job JSON files >24h old
-        # (strictly excluding current job_id, newer sibling jobs, and download_dir).
-        sweep_abandoned_subdirs(staging_root, job_id, download_dir, ABANDONED_FOLDER_MAX_AGE_SEC)
-        sweep_abandoned_subdirs(jobs_root, job_id, download_dir, ABANDONED_FOLDER_MAX_AGE_SEC)
-        sweep_abandoned_status_files(live_jobs_dir, job_id, ABANDONED_FOLDER_MAX_AGE_SEC)
+        # Startup tiered GC sweep: purge expired failed/paused_offline jobs first,
+        # then sweep orphaned staging dirs (>15m) and stale job dirs (>24h).
+        sweep_abandoned_status_files(
+            live_jobs_dir,
+            job_id,
+            ABANDONED_FOLDER_MAX_AGE_SEC,
+            staging_root=staging_root,
+            jobs_root=jobs_root,
+            download_dir=download_dir,
+        )
+        preserved_ids = get_preserved_job_ids(live_jobs_dir)
+        sweep_abandoned_subdirs(
+            staging_root,
+            job_id,
+            download_dir,
+            ABANDONED_FOLDER_MAX_AGE_SEC,
+            preserved_ids=preserved_ids,
+            jobs_root=jobs_root,
+            status_root=live_jobs_dir,
+            is_staging_root=True,
+        )
+        sweep_abandoned_subdirs(
+            jobs_root,
+            job_id,
+            download_dir,
+            ABANDONED_FOLDER_MAX_AGE_SEC,
+            preserved_ids=preserved_ids,
+        )
 
         completed_list_path = os.path.join(job_dir, "completed_files.txt")
 
@@ -1730,6 +1972,7 @@ def main() -> int:
                 if not check_cancelled_on_disk():
                     moved_files = move_staged_outputs_to_final(staged_files, download_dir)
                     if moved_files:
+                        _PRESERVE_JOB_FOR_RESUME = False
                         primary_final = moved_files[0]
                         resolved_title = derive_completed_title(primary_final, _CURRENT_TITLE_HINT)
                         write_job_status(
@@ -1743,32 +1986,60 @@ def main() -> int:
                         )
                     else:
                         exit_code = 1
+                        _PRESERVE_JOB_FOR_RESUME = True
                         failure_reason = "yt-dlp finished without producing a media file."
                         write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
             elif not check_cancelled_on_disk():
-                failure_reason = extract_yt_dlp_error(ytdlp_output, exit_code)
-                write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
+                _PRESERVE_JOB_FOR_RESUME = True
+                dl_bytes = int(_LIVE_STATE.get("downloaded_bytes") or 0) or _sum_staging_bytes(job_staging_dir)
+                if is_network_disconnect_error(ytdlp_output):
+                    failure_reason = PAUSED_OFFLINE_MESSAGE
+                    write_job_status(
+                        "paused_offline",
+                        error=PAUSED_OFFLINE_MESSAGE,
+                        speed="",
+                        eta="",
+                        downloaded_bytes=dl_bytes,
+                        download_dir=download_dir,
+                    )
+                else:
+                    failure_reason = extract_yt_dlp_error(ytdlp_output, exit_code)
+                    write_job_status(
+                        "failed",
+                        error=failure_reason,
+                        speed="",
+                        eta="",
+                        downloaded_bytes=dl_bytes,
+                        download_dir=download_dir,
+                    )
 
     except KeyboardInterrupt:
+        _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
         failure_reason = "Download cancelled by user (Ctrl+C)."
         write_job_status("failed", error=failure_reason, speed="", eta="")
         print(f"\n\n{C_YELLOW}[MyDvid]{C_RESET} {failure_reason}")
         exit_code = 130
     except Exception as exc:
+        if not _ABORT_EVENT.is_set() and not check_cancelled_on_disk():
+            _PRESERVE_JOB_FOR_RESUME = True
         failure_reason = str(exc).strip() or "Unexpected error in runner.py"
         write_job_status("failed", error=failure_reason, speed="", eta="")
         print(f"\n{C_RED}[MyDvid Fatal Error]{C_RESET} {exc}")
         exit_code = 1
     finally:
         if not is_validate_only and not _FINAL_STATUS_WRITTEN:
+            if _ABORT_EVENT.is_set() or check_cancelled_on_disk():
+                _PRESERVE_JOB_FOR_RESUME = False
+            else:
+                _PRESERVE_JOB_FOR_RESUME = True
             fallback_err = (
                 "Download cancelled or interrupted."
                 if _ABORT_EVENT.is_set()
                 else (failure_reason or f"Download exited with code {exit_code}.")
             )
             write_job_status("failed", error=fallback_err, speed="", eta="")
-        # Ensure active child is terminated and ONLY <staging_dir>\<job_id>\ + <jobs>\<job_id>\ are wiped
+        # Ensure active child is terminated; cleanup_ephemeral_dirs() preserves staging/jobs when _PRESERVE_JOB_FOR_RESUME is True
         terminate_active_child()
         cleanup_ephemeral_dirs()
 
