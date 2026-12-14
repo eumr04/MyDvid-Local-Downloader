@@ -40,10 +40,13 @@
         <div id="downloadDirDisplay" class="folder-path" title="%USERPROFILE%\Downloads\Videos">%USERPROFILE%\Downloads\Videos</div>
       </div>
 
-      <!-- 2. After Download Completes -->
+      <!-- 2. Auto-Open Folder on Finish -->
       <div class="setting-row">
         <div class="setting-text">
-          <span class="setting-label">After Download Completes</span>
+          <span class="setting-label-with-tip">
+            <span class="setting-label">Auto-Open Folder on Finish</span>
+            <button type="button" class="info-tip-btn" tabindex="0" aria-label="About Auto-Open Folder on Finish" data-tooltip="Automatically opens Windows Explorer and highlights the finished file when a download completes.">!</button>
+          </span>
           <span class="setting-sub">Open folder &amp; highlight file</span>
         </div>
         <label class="switch" title="Reveal and highlight the finished file in Windows Explorer">
@@ -64,21 +67,59 @@
         </select>
       </div>
 
-      <!-- 4. Concurrent Fragments (Threads) -->
-      <div class="setting-row">
-        <label for="threadsSelect" class="setting-label">Concurrent Fragments (Threads)</label>
-        <select id="threadsSelect" class="select-input setting-select threads-select">
-          <option value="4">4</option>
-          <option value="8" selected>8 (Default)</option>
-          <option value="12">12</option>
-          <option value="16">16</option>
-        </select>
+      <!-- 4. Download Threads -->
+      <div class="setting-block setting-threads-block">
+        <div class="setting-row">
+          <span class="setting-label-with-tip">
+            <label for="threadsInput" class="setting-label">Download Threads</label>
+            <button type="button" class="info-tip-btn" tabindex="0" aria-label="About Download Threads" data-tooltip="Parallel connections per video (yt-dlp -N). Higher speeds up single downloads, but high values with multiple active videos can trigger HTTP 429 limits.">!</button>
+          </span>
+          <input type="number" id="threadsInput" class="select-input setting-select threads-input" min="1" max="16" step="1" value="8">
+        </div>
+        <div id="threadsConnectionNote" class="threads-connection-note">Total max connections: 8 (safe &lt;= 16)</div>
       </div>
 
-      <!-- 5. Send Browser Cookies -->
+      <!-- 4b. Download Queue Mode -->
+      <div class="setting-block setting-queue-block">
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-label-with-tip">
+              <span class="setting-label">Download Queue Mode</span>
+              <button type="button" class="info-tip-btn" tabindex="0" aria-label="About Download Queue Mode" data-tooltip="Limits how many videos download at once to prevent websites from blocking your IP (HTTP 429), and auto-tunes Download Threads.">!</button>
+            </span>
+            <span class="setting-sub">Limit parallel downloads &amp; auto-tune threads</span>
+          </div>
+          <label class="switch" title="Queue excess downloads and auto-tune Download Threads">
+            <input type="checkbox" id="queueEnabledToggle">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div id="queueSettingsRow" class="queue-settings-subrow" hidden>
+          <div class="setting-row">
+            <span class="setting-label-with-tip">
+              <label for="queueMaxConcurrentSelect" class="setting-label">Max Concurrent Downloads</label>
+              <button type="button" class="info-tip-btn" tabindex="0" aria-label="About Max Concurrent Downloads" data-tooltip="Sets parallel downloads (1–5) and automatically adjusts Download Threads to keep total connections within a safe limit (&lt;= 16).">!</button>
+            </span>
+            <select id="queueMaxConcurrentSelect" class="select-input setting-select queue-limit-select">
+              <option value="1">1 at a time</option>
+              <option value="2" selected>2 parallel</option>
+              <option value="3">3 parallel</option>
+              <option value="4">4 parallel</option>
+              <option value="5">5 parallel</option>
+            </select>
+          </div>
+          <div id="queueThreadCapCaption" class="queue-thread-cap-caption">Auto-tuned target: 8 threads/video (max 16 connections)</div>
+        </div>
+      </div>
+
+      <!-- 5. Include Browser Session Cookies -->
       <div class="setting-row">
         <div class="setting-text">
-          <span class="setting-label">Send Browser Cookies</span>
+          <span class="setting-label-with-tip">
+            <span class="setting-label">Include Browser Session Cookies</span>
+            <button type="button" class="info-tip-btn" tabindex="0" aria-label="About Include Browser Session Cookies" data-tooltip="Sends your active browser cookies to yt-dlp so private, age-restricted, or member-only videos can be downloaded.">!</button>
+          </span>
           <span class="setting-sub">Ephemeral local cookiejar for protected videos</span>
         </div>
         <label class="switch" title="Send domain-scoped browser cookies to yt-dlp">
@@ -126,7 +167,7 @@
       <div class="tools-card update-card">
         <div class="tools-card-header">
           <span class="tools-card-title">EXTENSION UPDATE</span>
-          <span class="tool-version-pill installed" id="extVersionPill">v1.2.1</span>
+          <span class="tool-version-pill installed" id="extVersionPill">v1.3.0</span>
         </div>
         <div id="extUpdateStatusText" class="tools-status-text">Ready to check</div>
         <button id="checkExtUpdateBtn" type="button" class="primary-btn ext-update-btn">
@@ -189,6 +230,28 @@
 
     <!-- Active Downloader Controls & Streams View -->
     <div id="downloaderView" class="downloader-view">
+      <!-- Compact Queue Control Bar (strictly hidden when Queue Mode is OFF) -->
+      <section id="queueControlBar" class="queue-control-bar" hidden>
+        <div class="queue-bar-left">
+          <span id="queueStatusBadge" class="queue-status-badge">QUEUE &middot; 0/2 Active &middot; 0 Waiting</span>
+          <span id="queueThreadPill" class="queue-thread-pill" title="Auto-scaled fragment threads per video">6T/vid</span>
+        </div>
+        <div id="queueLimitDropdown" class="quality-dropdown queue-limit-dropdown">
+          <button
+            id="queueLimitSelectBtn"
+            class="select-input quality-trigger queue-limit-trigger"
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="queueLimitMenu"
+          >
+            <span id="queueLimitSelectLabel" class="quality-trigger-label">2 parallel</span>
+            <span class="quality-chevron" aria-hidden="true">&#9662;</span>
+          </button>
+          <div id="queueLimitMenu" class="quality-menu queue-limit-menu" role="listbox" aria-label="Max concurrent downloads" hidden></div>
+        </div>
+      </section>
+
       <!-- Active Downloads Section (auto-hidden when 0 jobs) -->
       <section id="activeDownloadsSection" class="active-downloads-section" hidden>
         <div class="section-heading section-heading-downloads">
@@ -231,6 +294,8 @@
   </main>
 
   <footer id="statusBanner" class="status-banner" hidden></footer>
+
+  <div id="settingsInfoTooltip" class="info-tooltip-popover" role="tooltip" hidden></div>
 
   <script type="module" src="popup.js"></script>
 </body>

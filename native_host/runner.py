@@ -731,8 +731,20 @@ def write_last_download_log(
         pass
 
 
+RATE_LIMIT_ERROR_RE = re.compile(
+    r"(?:HTTP\s+Error\s+429|Too\s+Many\s+Requests|Error\s+1015|HTTP\s+Error\s+403)",
+    re.IGNORECASE,
+)
+RATE_LIMIT_FRIENDLY_MESSAGE = (
+    "Rate limited by server (HTTP 429/403): Too many simultaneous requests from your IP. "
+    "Lower Max Concurrent downloads or Download Threads in Settings and wait 1\u20132 minutes before retrying."
+)
+
+
 def extract_yt_dlp_error(output_text: str, exit_code: int) -> str:
     clean_text = ANSI_ESCAPE_RE.sub("", output_text or "")
+    if RATE_LIMIT_ERROR_RE.search(clean_text):
+        return RATE_LIMIT_FRIENDLY_MESSAGE
     lines = [line.strip() for line in clean_text.splitlines() if line.strip()]
     for line in reversed(lines):
         m = re.match(r"^ERROR:\s*(.+)$", line, re.IGNORECASE)

@@ -2,6 +2,14 @@
 
 All notable changes to **MyDvid Local Downloader** are documented in this file.
 
+## [1.3.0] - 2026-12-14
+
+### Added
+- **Optional Download Queue Mode (`1`–`5` Concurrent Downloads):** Added an opt-in Queue Mode (off by default to preserve unlimited immediate downloads) with an inline `#queueControlBar` in the main popup (live active/waiting counters, thread pill, and quick `#queueLimitDropdown`), queued download cards with `✕` cancellation, `1.5s` staggered job dispatch, and MV3 background auto-dequeue across Service Worker wakeups.
+- **Two-Way Dynamic Thread Budget Sync & Manual Override:** Enabling Queue Mode or changing **Max Concurrent Downloads** automatically tunes **Download Threads** (`1->8`, `2->8`, `3->5`, `4->4`, `5->3`, targeting `<= 16` total connections) and persists `concurrent_fragments` to `native_host/config.json`, while honoring manual user overrides (`1`–`16`) with a live connection count and amber HTTP 429 warning when total connections exceed `16`.
+- **HTTP 429 / 403 Rate-Limit Diagnostics:** Added rate-limit signature detection (`HTTP Error 429`, `Too Many Requests`, `Error 1015`, `HTTP Error 403`) in `native_host/runner.py` and `extension/background.js` with clear, actionable guidance in failed download cards and notifications.
+- **Interactive `!` Settings Info Tooltips:** Added circular `!` tooltip triggers next to key Settings controls with floating viewport-clamped dark popovers supporting hover, focus, scroll hiding, and `Escape` dismissal.
+
 ## [1.2.1] - 2026-12-10
 
 ### Changed

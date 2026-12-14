@@ -14,12 +14,22 @@ const UPDATE_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const PROBE_CACHE_PREFIX = "probe_cache_";
 const PROBE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_DOWNLOAD_DIR_LABEL = "%USERPROFILE%\\Downloads\\Videos";
+const QUEUE_RECOMMENDED_THREADS = { 1: 8, 2: 8, 3: 5, 4: 4, 5: 3 };
+const QUEUE_LIMIT_OPTIONS = [
+  { value: 1, label: "1 at a time" },
+  { value: 2, label: "2 parallel" },
+  { value: 3, label: "3 parallel" },
+  { value: 4, label: "4 parallel" },
+  { value: 5, label: "5 parallel" }
+];
 const DEFAULT_SETTINGS = {
   downloadDir: "",
   openFolderOnFinish: true,
   defaultQuality: "best",
   threads: 8,
-  sendCookies: true
+  sendCookies: true,
+  queueEnabled: false,
+  queueMaxConcurrent: 2
 };
 
 /**
@@ -47,8 +57,14 @@ const els = {
   resetFolderBtn: document.getElementById("resetFolderBtn"),
   openFolderOnFinishCheckbox: document.getElementById("openFolderOnFinishCheckbox"),
   defaultQualitySelect: document.getElementById("defaultQualitySelect"),
-  threadsSelect: document.getElementById("threadsSelect"),
+  threadsInput: document.getElementById("threadsInput"),
+  threadsConnectionNote: document.getElementById("threadsConnectionNote"),
   sendCookiesCheckbox: document.getElementById("sendCookiesCheckbox"),
+  queueEnabledToggle: document.getElementById("queueEnabledToggle"),
+  queueSettingsRow: document.getElementById("queueSettingsRow"),
+  queueMaxConcurrentSelect: document.getElementById("queueMaxConcurrentSelect"),
+  queueThreadCapCaption: document.getElementById("queueThreadCapCaption"),
+  settingsInfoTooltip: document.getElementById("settingsInfoTooltip"),
   ytDlpStatusDot: document.getElementById("ytDlpStatusDot"),
   ytDlpVersionPill: document.getElementById("ytDlpVersionPill"),
   ffmpegStatusDot: document.getElementById("ffmpegStatusDot"),
@@ -73,6 +89,13 @@ const els = {
   retryConnectionBtn: document.getElementById("retryConnectionBtn"),
   retryConnectionBtnText: document.getElementById("retryConnectionBtnText"),
   downloaderView: document.getElementById("downloaderView"),
+  queueControlBar: document.getElementById("queueControlBar"),
+  queueStatusBadge: document.getElementById("queueStatusBadge"),
+  queueThreadPill: document.getElementById("queueThreadPill"),
+  queueLimitDropdown: document.getElementById("queueLimitDropdown"),
+  queueLimitSelectBtn: document.getElementById("queueLimitSelectBtn"),
+  queueLimitSelectLabel: document.getElementById("queueLimitSelectLabel"),
+  queueLimitMenu: document.getElementById("queueLimitMenu"),
   activeDownloadsSection: document.getElementById("activeDownloadsSection"),
   activeDownloadsCount: document.getElementById("activeDownloadsCount"),
   activeDownloadsList: document.getElementById("activeDownloadsList"),
@@ -109,6 +132,10 @@ let isProbing = false;
 let resolvedHostDownloadDir = "";
 let tabResolvedFromCache = false;
 let activeProbeSeq = 0;
+let lastPolledJobs = [];
+let currentQueuedJobs = [];
+let queueLimitMenuOpen = false;
+let queueLimitActiveIndex = 1;
 
 function formatRelativeAge(ts) {
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -132,7 +159,18 @@ function hideStatus() {
 
 function sanitizeThreads(val) {
   const n = parseInt(val, 10);
-  return [4, 8, 12, 16].includes(n) ? n : 8;
+  if (!Number.isFinite(n)) return 8;
+  return Math.max(1, Math.min(16, n));
+}
+
+function sanitizeQueueMaxConcurrent(val) {
+  const n = parseInt(val, 10);
+  if (!Number.isFinite(n)) return 2;
+  return Math.max(1, Math.min(5, n));
+}
+
+function getRecommendedThreadsForQueue(maxConcurrent) {
+  return QUEUE_RECOMMENDED_THREADS[sanitizeQueueMaxConcurrent(maxConcurrent)] || 8;
 }
 
 function sanitizeDefaultQuality(val) {
@@ -157,7 +195,12 @@ async function loadStoredSettings() {
         sendCookies:
           typeof saved.sendCookies === "boolean"
             ? saved.sendCookies
-            : DEFAULT_SETTINGS.sendCookies
+            : DEFAULT_SETTINGS.sendCookies,
+        queueEnabled:
+          typeof saved.queueEnabled === "boolean"
+            ? saved.queueEnabled
+            : DEFAULT_SETTINGS.queueEnabled,
+        queueMaxConcurrent: sanitizeQueueMaxConcurrent(saved.queueMaxConcurrent)
       };
     } else {
       hasStoredSettings = false;
@@ -188,12 +231,59 @@ function updateFolderDisplay(pathStr) {
   els.downloadDirDisplay.title = candidate;
 }
 
+function updateThreadsConnectionNote() {
+  if (!els.threadsConnectionNote) return;
+  const threads = sanitizeThreads(userSettings.threads);
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const queueOn = Boolean(userSettings.queueEnabled);
+  const total = queueOn ? maxConc * threads : threads;
+
+  if (queueOn && total > 16) {
+    els.threadsConnectionNote.classList.add("is-warning");
+    els.threadsConnectionNote.textContent =
+      `\u26A0 ${total} total connections (${maxConc} \u00D7 ${threads}) \u2014 higher risk of HTTP 429 rate limits`;
+  } else {
+    els.threadsConnectionNote.classList.remove("is-warning");
+    els.threadsConnectionNote.textContent = `Total max connections: ${total} (safe <= 16)`;
+  }
+}
+
+function updateQueueThreadCapCaption() {
+  if (!els.queueThreadCapCaption) return;
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const rec = getRecommendedThreadsForQueue(maxConc);
+  const actual = sanitizeThreads(userSettings.threads);
+  if (actual === rec) {
+    els.queueThreadCapCaption.textContent =
+      `Auto-tuned target: ${rec} threads/video (max ${rec * maxConc} connections)`;
+  } else {
+    els.queueThreadCapCaption.textContent =
+      `Recommended: ${rec} threads/video \u00B7 Using manual override (${actual}T)`;
+  }
+}
+
 function renderSettingsControls() {
   updateFolderDisplay(userSettings.downloadDir);
   els.openFolderOnFinishCheckbox.checked = Boolean(userSettings.openFolderOnFinish);
   els.defaultQualitySelect.value = sanitizeDefaultQuality(userSettings.defaultQuality);
-  els.threadsSelect.value = String(sanitizeThreads(userSettings.threads));
+  if (els.threadsInput) {
+    els.threadsInput.value = String(sanitizeThreads(userSettings.threads));
+  }
   els.sendCookiesCheckbox.checked = Boolean(userSettings.sendCookies);
+  const queueOn = Boolean(userSettings.queueEnabled);
+  const queueMax = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  if (els.queueEnabledToggle) {
+    els.queueEnabledToggle.checked = queueOn;
+  }
+  if (els.queueSettingsRow) {
+    els.queueSettingsRow.hidden = !queueOn;
+  }
+  if (els.queueMaxConcurrentSelect) {
+    els.queueMaxConcurrentSelect.value = String(queueMax);
+  }
+  updateThreadsConnectionNote();
+  updateQueueThreadCapCaption();
+  renderQueueControlBar();
 }
 
 function setSettingsOpen(open) {
@@ -202,9 +292,11 @@ function setSettingsOpen(open) {
   els.settingsToggleBtn.setAttribute("aria-expanded", settingsOpen ? "true" : "false");
   if (settingsOpen) {
     closeQualityMenu();
+    closeQueueLimitMenu();
     els.settingsToggleBtn.classList.add("active");
     void loadToolsStatus();
   } else {
+    hideInfoTooltip();
     els.settingsToggleBtn.classList.remove("active");
   }
 }
@@ -223,8 +315,10 @@ function applyHostConnectionUI(connected) {
     els.controlsBar.hidden = false;
     els.downloaderView.hidden = false;
     els.clearStreamsBtn.hidden = !(currentStreams && currentStreams.length > 0);
+    renderQueueControlBar();
   } else {
     closeQualityMenu();
+    closeQueueLimitMenu();
     setSettingsOpen(false);
     els.openFolderBtn.hidden = true;
     els.settingsToggleBtn.hidden = true;
@@ -297,6 +391,7 @@ function setQualityValue(value, { fromUser = false } = {}) {
 
 function openQualityMenu() {
   if (els.qualitySelectBtn.disabled || qualityOptions.length === 0) return;
+  closeQueueLimitMenu();
   qualityMenuOpen = true;
   const selectedIdx = qualityOptions.findIndex((o) => o.value === selectedQualityValue);
   qualityActiveIndex = selectedIdx >= 0 ? selectedIdx : 0;
@@ -710,14 +805,310 @@ async function handleDefaultQualityChange() {
   }
 }
 
+async function syncThreadsToNativeHost(threads) {
+  const sanitized = sanitizeThreads(threads);
+  try {
+    await chrome.runtime.sendMessage({
+      type: "UPDATE_SETTINGS",
+      threads: sanitized,
+      concurrent_fragments: sanitized
+    });
+  } catch {
+    // Preference still saved locally and passed per-job on download
+  }
+}
+
+function handleThreadsInputLive() {
+  if (!els.threadsInput) return;
+  const parsed = parseInt(els.threadsInput.value, 10);
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 16) return;
+  userSettings.threads = parsed;
+  updateThreadsConnectionNote();
+  updateQueueThreadCapCaption();
+  renderQueueControlBar();
+}
+
 async function handleThreadsChange() {
-  userSettings.threads = sanitizeThreads(els.threadsSelect.value);
+  if (!els.threadsInput) return;
+  const sanitized = sanitizeThreads(els.threadsInput.value);
+  userSettings.threads = sanitized;
+  els.threadsInput.value = String(sanitized);
   await saveStoredSettings();
+  updateThreadsConnectionNote();
+  updateQueueThreadCapCaption();
+  renderQueueControlBar();
+  await syncQueueSettingsToBackground();
+  void syncThreadsToNativeHost(sanitized);
 }
 
 async function handleSendCookiesToggle() {
   userSettings.sendCookies = Boolean(els.sendCookiesCheckbox.checked);
   await saveStoredSettings();
+}
+
+async function syncQueueSettingsToBackground() {
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "UPDATE_QUEUE_SETTINGS",
+      queueEnabled: Boolean(userSettings.queueEnabled),
+      queueMaxConcurrent: sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent),
+      threads: sanitizeThreads(userSettings.threads)
+    });
+    if (res && res.ok) {
+      if (Array.isArray(res.queuedJobs)) {
+        currentQueuedJobs = res.queuedJobs;
+      }
+      renderDownloadsAndQueue();
+      if (res.dispatchedCount > 0) {
+        void fetchActiveJobs();
+      }
+    }
+  } catch {
+    // Ignore transient disconnect
+  }
+}
+
+async function handleQueueEnabledToggle() {
+  const nextEnabled = Boolean(els.queueEnabledToggle.checked);
+  userSettings.queueEnabled = nextEnabled;
+  if (nextEnabled) {
+    userSettings.threads = getRecommendedThreadsForQueue(userSettings.queueMaxConcurrent);
+  }
+  await saveStoredSettings();
+  renderSettingsControls();
+  await syncQueueSettingsToBackground();
+  if (nextEnabled) {
+    void syncThreadsToNativeHost(userSettings.threads);
+  }
+}
+
+async function handleQueueMaxConcurrentChange(nextVal) {
+  userSettings.queueMaxConcurrent = sanitizeQueueMaxConcurrent(nextVal);
+  userSettings.threads = getRecommendedThreadsForQueue(userSettings.queueMaxConcurrent);
+  await saveStoredSettings();
+  renderSettingsControls();
+  await syncQueueSettingsToBackground();
+  void syncThreadsToNativeHost(userSettings.threads);
+}
+
+function syncQueueLimitDropdown() {
+  if (!els.queueLimitMenu || !els.queueLimitSelectLabel || !els.queueLimitSelectBtn) return;
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const match = QUEUE_LIMIT_OPTIONS.find((o) => o.value === maxConc) || QUEUE_LIMIT_OPTIONS[1];
+  els.queueLimitSelectLabel.textContent = match.label;
+  els.queueLimitSelectBtn.title = `Max concurrent downloads: ${match.label}`;
+
+  const optionButtons = els.queueLimitMenu.querySelectorAll(".quality-option");
+  optionButtons.forEach((btn, idx) => {
+    const isSelected = parseInt(btn.dataset.value, 10) === maxConc;
+    btn.classList.toggle("is-selected", isSelected);
+    btn.classList.toggle("is-active", idx === queueLimitActiveIndex);
+    btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+    const checkEl = btn.querySelector(".quality-option-check");
+    if (checkEl) {
+      checkEl.textContent = isSelected ? "\u2713" : "";
+    }
+  });
+}
+
+function renderQueueLimitMenu() {
+  if (!els.queueLimitMenu) return;
+  els.queueLimitMenu.innerHTML = "";
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const selectedIdx = QUEUE_LIMIT_OPTIONS.findIndex((o) => o.value === maxConc);
+  if (queueLimitActiveIndex < 0 || queueLimitActiveIndex >= QUEUE_LIMIT_OPTIONS.length) {
+    queueLimitActiveIndex = selectedIdx >= 0 ? selectedIdx : 1;
+  }
+
+  QUEUE_LIMIT_OPTIONS.forEach((item, idx) => {
+    const optBtn = document.createElement("button");
+    optBtn.type = "button";
+    optBtn.className = "quality-option";
+    optBtn.setAttribute("role", "option");
+    optBtn.dataset.value = String(item.value);
+    const isSelected = item.value === maxConc;
+    if (isSelected) optBtn.classList.add("is-selected");
+    if (idx === queueLimitActiveIndex) optBtn.classList.add("is-active");
+    optBtn.setAttribute("aria-selected", isSelected ? "true" : "false");
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = item.label;
+
+    const checkSpan = document.createElement("span");
+    checkSpan.className = "quality-option-check";
+    checkSpan.setAttribute("aria-hidden", "true");
+    checkSpan.textContent = isSelected ? "\u2713" : "";
+
+    optBtn.appendChild(labelSpan);
+    optBtn.appendChild(checkSpan);
+
+    optBtn.addEventListener("mouseenter", () => {
+      queueLimitActiveIndex = idx;
+      syncQueueLimitDropdown();
+    });
+    optBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeQueueLimitMenu({ focusTrigger: true });
+      void handleQueueMaxConcurrentChange(item.value);
+    });
+
+    els.queueLimitMenu.appendChild(optBtn);
+  });
+  syncQueueLimitDropdown();
+}
+
+function openQueueLimitMenu() {
+  if (!els.queueLimitSelectBtn || els.queueLimitSelectBtn.disabled) return;
+  closeQualityMenu();
+  queueLimitMenuOpen = true;
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const selectedIdx = QUEUE_LIMIT_OPTIONS.findIndex((o) => o.value === maxConc);
+  queueLimitActiveIndex = selectedIdx >= 0 ? selectedIdx : 1;
+  els.queueLimitDropdown.classList.add("is-open");
+  els.queueLimitMenu.hidden = false;
+  els.queueLimitSelectBtn.setAttribute("aria-expanded", "true");
+  syncQueueLimitDropdown();
+}
+
+function closeQueueLimitMenu({ focusTrigger = false } = {}) {
+  if (!els.queueLimitMenu) return;
+  if (!queueLimitMenuOpen && els.queueLimitMenu.hidden) return;
+  queueLimitMenuOpen = false;
+  els.queueLimitDropdown.classList.remove("is-open");
+  els.queueLimitMenu.hidden = true;
+  els.queueLimitSelectBtn.setAttribute("aria-expanded", "false");
+  if (focusTrigger && !els.queueLimitSelectBtn.disabled) {
+    els.queueLimitSelectBtn.focus();
+  }
+}
+
+function toggleQueueLimitMenu() {
+  if (queueLimitMenuOpen) {
+    closeQueueLimitMenu();
+  } else {
+    openQueueLimitMenu();
+  }
+}
+
+function moveQueueLimitActiveIndex(delta) {
+  if (queueLimitActiveIndex < 0 || queueLimitActiveIndex >= QUEUE_LIMIT_OPTIONS.length) {
+    const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+    const selectedIdx = QUEUE_LIMIT_OPTIONS.findIndex((o) => o.value === maxConc);
+    queueLimitActiveIndex = selectedIdx >= 0 ? selectedIdx : 1;
+  } else {
+    queueLimitActiveIndex =
+      (queueLimitActiveIndex + delta + QUEUE_LIMIT_OPTIONS.length) % QUEUE_LIMIT_OPTIONS.length;
+  }
+  syncQueueLimitDropdown();
+}
+
+function renderQueueControlBar() {
+  if (!els.queueControlBar) return;
+  const queueOn = Boolean(userSettings.queueEnabled);
+  if (!queueOn) {
+    els.queueControlBar.hidden = true;
+    closeQueueLimitMenu();
+    return;
+  }
+
+  els.queueControlBar.hidden = false;
+  const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
+  const runningCount = lastPolledJobs.filter((j) =>
+    ACTIVE_STATUS_SET.has(String((j && j.status) || "").toLowerCase())
+  ).length;
+  const waitingCount = Array.isArray(currentQueuedJobs) ? currentQueuedJobs.length : 0;
+  const actualThreads = sanitizeThreads(userSettings.threads);
+  const totalConns = maxConc * actualThreads;
+
+  if (els.queueStatusBadge) {
+    els.queueStatusBadge.textContent =
+      `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${waitingCount} Waiting`;
+  }
+  if (els.queueThreadPill) {
+    els.queueThreadPill.textContent = `${actualThreads}T/vid`;
+    els.queueThreadPill.classList.toggle("is-warning", totalConns > 16);
+    els.queueThreadPill.title =
+      `Download Threads: ${actualThreads}/video (${maxConc} \u00D7 ${actualThreads} = ${totalConns} max connections)`;
+  }
+  syncQueueLimitDropdown();
+}
+
+let activeInfoTipTrigger = null;
+
+function hideInfoTooltip() {
+  activeInfoTipTrigger = null;
+  if (!els.settingsInfoTooltip) return;
+  els.settingsInfoTooltip.hidden = true;
+  els.settingsInfoTooltip.classList.remove("is-below");
+  els.settingsInfoTooltip.textContent = "";
+}
+
+function showInfoTooltip(triggerEl) {
+  if (!els.settingsInfoTooltip || !triggerEl) return;
+  const text = (triggerEl.dataset && triggerEl.dataset.tooltip) || "";
+  if (!text) return;
+
+  activeInfoTipTrigger = triggerEl;
+  const tip = els.settingsInfoTooltip;
+  tip.textContent = text;
+  tip.classList.remove("is-below");
+  tip.hidden = false;
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+
+  const rect = triggerEl.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const padX = 10;
+  const padY = 8;
+
+  let top = rect.top - tipRect.height - 8;
+  let isBelow = false;
+  if (top < padY) {
+    top = rect.bottom + 8;
+    isBelow = true;
+  }
+  top = Math.max(padY, Math.min(window.innerHeight - tipRect.height - padY, top));
+
+  const triggerCenter = rect.left + rect.width / 2;
+  let left = triggerCenter - tipRect.width / 2;
+  left = Math.max(padX, Math.min(window.innerWidth - tipRect.width - padX, left));
+
+  const arrowLeft = Math.max(12, Math.min(tipRect.width - 12, triggerCenter - left));
+  tip.classList.toggle("is-below", isBelow);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.style.setProperty("--arrow-left", `${Math.round(arrowLeft)}px`);
+}
+
+function initSettingsInfoTooltips() {
+  const buttons = document.querySelectorAll(".info-tip-btn");
+  buttons.forEach((btn) => {
+    btn.addEventListener("mouseenter", () => showInfoTooltip(btn));
+    btn.addEventListener("mouseleave", () => {
+      if (activeInfoTipTrigger === btn && document.activeElement !== btn) {
+        hideInfoTooltip();
+      }
+    });
+    btn.addEventListener("focus", () => showInfoTooltip(btn));
+    btn.addEventListener("blur", () => {
+      if (activeInfoTipTrigger === btn) {
+        hideInfoTooltip();
+      }
+    });
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (activeInfoTipTrigger === btn && !els.settingsInfoTooltip.hidden) {
+        hideInfoTooltip();
+      } else {
+        showInfoTooltip(btn);
+      }
+    });
+  });
+
+  if (els.settingsPanel) {
+    els.settingsPanel.addEventListener("scroll", hideInfoTooltip, { passive: true });
+  }
 }
 
 function setToolsStatusFeedback(text, kind = "info") {
@@ -1429,10 +1820,90 @@ function updateJobCardElement(card, job) {
   }
 }
 
-function renderActiveDownloads(jobs) {
-  const rawList = Array.isArray(jobs) ? jobs : [];
+function buildQueuedJobCardElement(queueId) {
+  const card = document.createElement("div");
+  card.className = "download-job-card status-queued";
+  card.dataset.queueId = queueId;
+
+  const topRow = document.createElement("div");
+  topRow.className = "job-top-row";
+
+  const titleEl = document.createElement("div");
+  titleEl.className = "job-title";
+
+  const actionsEl = document.createElement("div");
+  actionsEl.className = "job-top-actions";
+
+  const qualityEl = document.createElement("span");
+  qualityEl.className = "job-quality-tag";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "job-cancel-btn";
+  cancelBtn.title = "Remove from queue";
+  cancelBtn.setAttribute("aria-label", "Remove from queue");
+  cancelBtn.textContent = "\u2715";
+  cancelBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    cancelBtn.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "CANCEL_QUEUED_JOB",
+        queueId
+      });
+      if (res && res.ok && Array.isArray(res.queuedJobs)) {
+        currentQueuedJobs = res.queuedJobs;
+      } else {
+        currentQueuedJobs = currentQueuedJobs.filter((q) => q && q.queueId !== queueId);
+      }
+      renderDownloadsAndQueue();
+    } catch {
+      cancelBtn.disabled = false;
+    }
+  });
+
+  actionsEl.appendChild(qualityEl);
+  actionsEl.appendChild(cancelBtn);
+  topRow.appendChild(titleEl);
+  topRow.appendChild(actionsEl);
+
+  const metaRow = document.createElement("div");
+  metaRow.className = "job-meta-row";
+
+  const statusEl = document.createElement("span");
+  statusEl.className = "job-status-label";
+
+  const metricsEl = document.createElement("span");
+  metricsEl.className = "job-metrics";
+
+  metaRow.appendChild(statusEl);
+  metaRow.appendChild(metricsEl);
+
+  card.appendChild(topRow);
+  card.appendChild(metaRow);
+  return card;
+}
+
+function updateQueuedJobCardElement(card, item, position) {
+  card.className = "download-job-card status-queued";
+  const titleEl = card.querySelector(".job-title");
+  const qualityEl = card.querySelector(".job-quality-tag");
+  const cancelBtn = card.querySelector(".job-cancel-btn");
+  const statusEl = card.querySelector(".job-status-label");
+  const metricsEl = card.querySelector(".job-metrics");
+
+  const titleText = String((item && item.titleHint) || "Queued Video").trim() || "Queued Video";
+  titleEl.textContent = titleText;
+  titleEl.title = titleText;
+  qualityEl.textContent = formatJobQualityTag(item && item.quality);
+  cancelBtn.disabled = false;
+  statusEl.textContent = `Queued (#${position})`;
+  metricsEl.textContent = "Waiting for slot";
+}
+
+function renderDownloadsAndQueue() {
   const nowMs = Date.now();
-  const list = rawList.filter((job) => {
+  const list = lastPolledJobs.filter((job) => {
     if (!job || !job.job_id) return false;
     const st = String(job.status || "").toLowerCase();
     if (!TERMINAL_AUTO_HIDE_STATUSES.has(st)) {
@@ -1451,7 +1922,12 @@ function renderActiveDownloads(jobs) {
     return true;
   });
 
-  if (list.length === 0) {
+  const queuedList = Array.isArray(currentQueuedJobs) ? currentQueuedJobs.filter((q) => q && q.queueId) : [];
+  const totalCount = list.length + queuedList.length;
+
+  renderQueueControlBar();
+
+  if (totalCount === 0) {
     for (const jid of Array.from(cardHideTimers.keys())) {
       clearCardHideTimer(jid);
     }
@@ -1462,20 +1938,22 @@ function renderActiveDownloads(jobs) {
   }
 
   els.activeDownloadsSection.hidden = false;
-  els.activeDownloadsCount.textContent = String(list.length);
+  els.activeDownloadsCount.textContent = String(totalCount);
 
-  const existingById = new Map();
+  const existingJobsById = new Map();
+  const existingQueuedById = new Map();
   for (const child of Array.from(els.activeDownloadsList.children)) {
     if (child.dataset && child.dataset.jobId) {
-      existingById.set(child.dataset.jobId, child);
+      existingJobsById.set(child.dataset.jobId, child);
+    } else if (child.dataset && child.dataset.queueId) {
+      existingQueuedById.set(child.dataset.queueId, child);
     }
   }
 
-  const nextIds = new Set();
+  const nextJobIds = new Set();
   list.forEach((job, idx) => {
-    if (!job || !job.job_id) return;
-    nextIds.add(job.job_id);
-    let card = existingById.get(job.job_id);
+    nextJobIds.add(job.job_id);
+    let card = existingJobsById.get(job.job_id);
     if (!card) {
       card = buildJobCardElement(job.job_id);
     }
@@ -1504,11 +1982,53 @@ function renderActiveDownloads(jobs) {
     }
   });
 
-  for (const [jid, card] of existingById.entries()) {
-    if (!nextIds.has(jid)) {
+  const nextQueueIds = new Set();
+  queuedList.forEach((item, qIdx) => {
+    nextQueueIds.add(item.queueId);
+    let card = existingQueuedById.get(item.queueId);
+    if (!card) {
+      card = buildQueuedJobCardElement(item.queueId);
+    }
+    updateQueuedJobCardElement(card, item, qIdx + 1);
+
+    const domIdx = list.length + qIdx;
+    const currentAtIdx = els.activeDownloadsList.children[domIdx];
+    if (currentAtIdx !== card) {
+      els.activeDownloadsList.insertBefore(card, currentAtIdx || null);
+    }
+  });
+
+  for (const [jid, card] of existingJobsById.entries()) {
+    if (!nextJobIds.has(jid)) {
       clearCardHideTimer(jid);
       card.remove();
     }
+  }
+
+  for (const [qid, card] of existingQueuedById.entries()) {
+    if (!nextQueueIds.has(qid)) {
+      card.remove();
+    }
+  }
+}
+
+function renderActiveDownloads(jobs) {
+  lastPolledJobs = Array.isArray(jobs) ? jobs : [];
+  renderDownloadsAndQueue();
+}
+
+async function fetchQueueState() {
+  if (!isHostConnected) return;
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "GET_QUEUE_STATE" });
+    if (res && res.ok) {
+      if (Array.isArray(res.queuedJobs)) {
+        currentQueuedJobs = res.queuedJobs;
+      }
+      renderDownloadsAndQueue();
+    }
+  } catch {
+    // Ignore transient popup/service-worker disconnect
   }
 }
 
@@ -1517,6 +2037,9 @@ async function fetchActiveJobs() {
   try {
     const res = await chrome.runtime.sendMessage({ type: "GET_JOBS" });
     if (res && res.ok && Array.isArray(res.jobs)) {
+      if (Array.isArray(res.queuedJobs)) {
+        currentQueuedJobs = res.queuedJobs;
+      }
       renderActiveDownloads(res.jobs);
     }
   } catch {
@@ -1655,13 +2178,30 @@ async function triggerDownload({
         effectiveQuality === "variant_locked"
           ? variantResolution || "LOCKED VARIANT"
           : effectiveQuality.toUpperCase();
-      showStatus(
-        `Download started (${displayQual} • ${selectedThreads}T${sendCookies ? " + Cookies" : ""}).`,
-        "success"
-      );
-      void fetchActiveJobs();
+      if (response.queued) {
+        if (Array.isArray(response.queuedJobs)) {
+          currentQueuedJobs = response.queuedJobs;
+        }
+        renderDownloadsAndQueue();
+        showStatus(
+          `Queued (#${response.position || 1}) \u2014 ${displayQual}.`,
+          "info"
+        );
+        void fetchQueueState();
+        void fetchActiveJobs();
+      } else {
+        const shownThreads = response.effectiveThreads || selectedThreads;
+        showStatus(
+          `Download started (${displayQual} • ${shownThreads}T${sendCookies ? " + Cookies" : ""}).`,
+          "success"
+        );
+        void fetchActiveJobs();
+      }
       setTimeout(() => {
-        if (els.statusBanner.classList.contains("success")) {
+        if (
+          els.statusBanner.classList.contains("success") ||
+          (response.queued && els.statusBanner.classList.contains("info"))
+        ) {
           hideStatus();
         }
       }, 2400);
@@ -1935,7 +2475,9 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
 async function initPopup() {
   await loadStoredSettings();
   populateQualityOptions([]);
+  renderQueueLimitMenu();
   initExtensionUpdateUI();
+  initSettingsInfoTooltips();
 
   // Header & Settings drawer event listeners
   els.openFolderBtn.addEventListener("click", handleOpenDownloadsFolder);
@@ -1951,8 +2493,24 @@ async function initPopup() {
   els.resetFolderBtn.addEventListener("click", handleResetDownloadFolder);
   els.openFolderOnFinishCheckbox.addEventListener("change", handleOpenFolderOnFinishToggle);
   els.defaultQualitySelect.addEventListener("change", handleDefaultQualityChange);
-  els.threadsSelect.addEventListener("change", handleThreadsChange);
+  if (els.threadsInput) {
+    els.threadsInput.addEventListener("input", handleThreadsInputLive);
+    els.threadsInput.addEventListener("change", handleThreadsChange);
+    els.threadsInput.addEventListener("blur", () => {
+      if (els.threadsInput.value !== String(sanitizeThreads(userSettings.threads))) {
+        void handleThreadsChange();
+      }
+    });
+  }
   els.sendCookiesCheckbox.addEventListener("change", handleSendCookiesToggle);
+  if (els.queueEnabledToggle) {
+    els.queueEnabledToggle.addEventListener("change", handleQueueEnabledToggle);
+  }
+  if (els.queueMaxConcurrentSelect) {
+    els.queueMaxConcurrentSelect.addEventListener("change", () =>
+      handleQueueMaxConcurrentChange(els.queueMaxConcurrentSelect.value)
+    );
+  }
   els.updateToolsBtn.addEventListener("click", handleUpdateTools);
   els.checkExtUpdateBtn.addEventListener("click", handleExtUpdateClick);
 
@@ -1990,25 +2548,84 @@ async function initPopup() {
       closeQualityMenu({ focusTrigger: true });
     }
   });
+  if (els.queueLimitSelectBtn) {
+    els.queueLimitSelectBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleQueueLimitMenu();
+    });
+    els.queueLimitSelectBtn.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (!queueLimitMenuOpen) {
+          openQueueLimitMenu();
+        } else {
+          moveQueueLimitActiveIndex(event.key === "ArrowDown" ? 1 : -1);
+        }
+      } else if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (!queueLimitMenuOpen) {
+          openQueueLimitMenu();
+        } else if (queueLimitActiveIndex >= 0 && queueLimitActiveIndex < QUEUE_LIMIT_OPTIONS.length) {
+          const chosen = QUEUE_LIMIT_OPTIONS[queueLimitActiveIndex];
+          closeQueueLimitMenu({ focusTrigger: true });
+          void handleQueueMaxConcurrentChange(chosen.value);
+        }
+      } else if (event.key === "Escape" && queueLimitMenuOpen) {
+        event.preventDefault();
+        closeQueueLimitMenu({ focusTrigger: true });
+      }
+    });
+  }
   document.addEventListener("click", (event) => {
     if (qualityMenuOpen && !els.qualityDropdown.contains(event.target)) {
       closeQualityMenu();
     }
+    if (queueLimitMenuOpen && els.queueLimitDropdown && !els.queueLimitDropdown.contains(event.target)) {
+      closeQueueLimitMenu();
+    }
+    if (activeInfoTipTrigger && !event.target.closest(".info-tip-btn")) {
+      hideInfoTooltip();
+    }
   });
   document.addEventListener("keydown", (event) => {
-    if (!qualityMenuOpen) return;
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && activeInfoTipTrigger && els.settingsInfoTooltip && !els.settingsInfoTooltip.hidden) {
       event.preventDefault();
-      closeQualityMenu({ focusTrigger: true });
-    } else if (document.activeElement !== els.qualitySelectBtn) {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      hideInfoTooltip();
+      return;
+    }
+    if (qualityMenuOpen) {
+      if (event.key === "Escape") {
         event.preventDefault();
-        moveQualityActiveIndex(event.key === "ArrowDown" ? 1 : -1);
-      } else if (event.key === "Enter") {
+        closeQualityMenu({ focusTrigger: true });
+      } else if (document.activeElement !== els.qualitySelectBtn) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          moveQualityActiveIndex(event.key === "ArrowDown" ? 1 : -1);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          if (qualityActiveIndex >= 0 && qualityActiveIndex < qualityOptions.length) {
+            setQualityValue(qualityOptions[qualityActiveIndex].value, { fromUser: true });
+            closeQualityMenu({ focusTrigger: true });
+          }
+        }
+      }
+      return;
+    }
+    if (queueLimitMenuOpen) {
+      if (event.key === "Escape") {
         event.preventDefault();
-        if (qualityActiveIndex >= 0 && qualityActiveIndex < qualityOptions.length) {
-          setQualityValue(qualityOptions[qualityActiveIndex].value, { fromUser: true });
-          closeQualityMenu({ focusTrigger: true });
+        closeQueueLimitMenu({ focusTrigger: true });
+      } else if (document.activeElement !== els.queueLimitSelectBtn) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          moveQueueLimitActiveIndex(event.key === "ArrowDown" ? 1 : -1);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          if (queueLimitActiveIndex >= 0 && queueLimitActiveIndex < QUEUE_LIMIT_OPTIONS.length) {
+            const chosen = QUEUE_LIMIT_OPTIONS[queueLimitActiveIndex];
+            closeQueueLimitMenu({ focusTrigger: true });
+            void handleQueueMaxConcurrentChange(chosen.value);
+          }
         }
       }
     }
@@ -2052,13 +2669,45 @@ async function initPopup() {
   });
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message && message.type === "JOBS_UPDATED" && Array.isArray(message.jobs)) {
+    if (!message) return;
+    if (message.type === "JOBS_UPDATED" && Array.isArray(message.jobs)) {
+      if (Array.isArray(message.queuedJobs)) {
+        currentQueuedJobs = message.queuedJobs;
+      }
       renderActiveDownloads(message.jobs);
+    } else if (message.type === "QUEUE_UPDATED") {
+      if (Array.isArray(message.queuedJobs)) {
+        currentQueuedJobs = message.queuedJobs;
+      }
+      let settingsChanged = false;
+      if (typeof message.queueEnabled === "boolean" && userSettings.queueEnabled !== message.queueEnabled) {
+        userSettings.queueEnabled = message.queueEnabled;
+        settingsChanged = true;
+      }
+      if (message.queueMaxConcurrent !== undefined) {
+        const sanitized = sanitizeQueueMaxConcurrent(message.queueMaxConcurrent);
+        if (userSettings.queueMaxConcurrent !== sanitized) {
+          userSettings.queueMaxConcurrent = sanitized;
+          settingsChanged = true;
+        }
+      }
+      if (message.threads !== undefined) {
+        const sanitizedThreads = sanitizeThreads(message.threads);
+        if (userSettings.threads !== sanitizedThreads) {
+          userSettings.threads = sanitizedThreads;
+          settingsChanged = true;
+        }
+      }
+      if (settingsChanged) {
+        renderSettingsControls();
+      }
+      renderDownloadsAndQueue();
     }
   });
 
   // Load tab state and ping native host concurrently, then kick off non-blocking auto-probe & active jobs fetch
   await Promise.all([loadActiveTabState({ preserveSelections: false }), pingNativeHost({ fromRetry: false })]);
+  void fetchQueueState();
   void fetchActiveJobs();
   maybeAutoProbeOnOpen();
 }

@@ -22,9 +22,44 @@ const SPA_GRACE_WINDOW_MS = 3500;
 const MANIFEST_FETCH_TIMEOUT_MS = 4500;
 const ACTIVE_JOBS_STORAGE_KEY = "activeDownloadJobs";
 const NOTIF_FOLDERS_STORAGE_KEY = "notifDownloadDirs";
+const SETTINGS_STORAGE_KEY = "mydvidSettings";
+const QUEUED_JOBS_STORAGE_KEY = "mydvid_queued_jobs_v1";
+const QUEUE_RECOMMENDED_THREADS = { 1: 8, 2: 8, 3: 5, 4: 4, 5: 3 };
+const QUEUE_DISPATCH_STAGGER_MS = 1500;
+const RATE_LIMIT_ERROR_RE = /(?:HTTP\s+Error\s+429|Too\s+Many\s+Requests|Error\s+1015|HTTP\s+Error\s+403)/i;
+const RATE_LIMIT_FRIENDLY_MESSAGE =
+  "Rate limited by server (HTTP 429/403): Too many simultaneous requests from your IP. Lower Max Concurrent downloads or Download Threads in Settings and wait 1\u20132 minutes before retrying.";
 const JOB_POLL_INTERVAL_MS = 800;
 const JOB_POLL_ALARM_NAME = "mydvid_job_poll";
 const ACTIVE_JOB_STATUSES = new Set(["starting", "downloading", "merging"]);
+
+function sanitizeThreads(val) {
+  const n = parseInt(val, 10);
+  if (!Number.isFinite(n)) return 8;
+  return Math.max(1, Math.min(16, n));
+}
+
+function sanitizeQueueMaxConcurrent(val) {
+  const n = parseInt(val, 10);
+  if (!Number.isFinite(n)) return 2;
+  return Math.max(1, Math.min(5, n));
+}
+
+function getRecommendedThreadsForQueue(maxConcurrent) {
+  return QUEUE_RECOMMENDED_THREADS[sanitizeQueueMaxConcurrent(maxConcurrent)] || 8;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatJobErrorReason(rawError) {
+  const text = String(rawError || "").trim();
+  if (text && RATE_LIMIT_ERROR_RE.test(text)) {
+    return RATE_LIMIT_FRIENDLY_MESSAGE;
+  }
+  return text || "Download failed or was interrupted.";
+}
 
 const EXTRACTOR_PRIORITY_HOSTS = [
   "youtube.com",
@@ -76,6 +111,100 @@ function withSessionLock(taskFn) {
     console.error("[MyDvid] Session storage error:", err);
   });
   return next;
+}
+
+let queueChain = Promise.resolve();
+
+function withQueueLock(taskFn) {
+  const next = queueChain.then(taskFn, taskFn);
+  queueChain = next.catch((err) => {
+    console.error("[MyDvid] Queue lock error:", err);
+  });
+  return next;
+}
+
+async function readQueueSettings() {
+  try {
+    const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
+    const saved = stored && stored[SETTINGS_STORAGE_KEY];
+    if (saved && typeof saved === "object") {
+      return {
+        queueEnabled: typeof saved.queueEnabled === "boolean" ? saved.queueEnabled : false,
+        queueMaxConcurrent: sanitizeQueueMaxConcurrent(saved.queueMaxConcurrent),
+        threads: sanitizeThreads(saved.threads)
+      };
+    }
+  } catch {
+    // Fallback to defaults if local storage is unavailable
+  }
+  return { queueEnabled: false, queueMaxConcurrent: 2, threads: 8 };
+}
+
+async function writeQueueSettings({ queueEnabled, queueMaxConcurrent, threads }) {
+  const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
+  const current =
+    stored && stored[SETTINGS_STORAGE_KEY] && typeof stored[SETTINGS_STORAGE_KEY] === "object"
+      ? { ...stored[SETTINGS_STORAGE_KEY] }
+      : {};
+  if (typeof queueEnabled === "boolean") {
+    current.queueEnabled = queueEnabled;
+  } else if (typeof current.queueEnabled !== "boolean") {
+    current.queueEnabled = false;
+  }
+  if (queueMaxConcurrent !== undefined) {
+    current.queueMaxConcurrent = sanitizeQueueMaxConcurrent(queueMaxConcurrent);
+  } else {
+    current.queueMaxConcurrent = sanitizeQueueMaxConcurrent(current.queueMaxConcurrent);
+  }
+  if (threads !== undefined) {
+    current.threads = sanitizeThreads(threads);
+  } else {
+    current.threads = sanitizeThreads(current.threads);
+  }
+  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: current });
+  return {
+    queueEnabled: current.queueEnabled,
+    queueMaxConcurrent: current.queueMaxConcurrent,
+    threads: current.threads
+  };
+}
+
+async function readQueuedJobs() {
+  return withSessionLock(async () => {
+    const stored = await chrome.storage.session.get(QUEUED_JOBS_STORAGE_KEY);
+    const list = stored && stored[QUEUED_JOBS_STORAGE_KEY];
+    return Array.isArray(list) ? list : [];
+  });
+}
+
+async function writeQueuedJobs(list) {
+  const safeList = Array.isArray(list) ? list : [];
+  await withSessionLock(async () => {
+    await chrome.storage.session.set({ [QUEUED_JOBS_STORAGE_KEY]: safeList });
+  });
+  return safeList;
+}
+
+function sanitizeQueuedJobsForUI(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((item) => ({
+    queueId: item.queueId,
+    queuedAt: item.queuedAt,
+    titleHint: item.titleHint || "Video",
+    quality: item.quality || "best",
+    targetUrl: item.targetUrl || ""
+  }));
+}
+
+function broadcastQueueUpdated(queueState) {
+  try {
+    const res = chrome.runtime.sendMessage({ type: "QUEUE_UPDATED", ...queueState });
+    if (res && typeof res.catch === "function") {
+      res.catch(() => {});
+    }
+  } catch {
+    // Popup closed
+  }
 }
 
 function tabStorageKey(tabId) {
@@ -1109,9 +1238,13 @@ function scheduleJobPoll(delayMs = JOB_POLL_INTERVAL_MS) {
   }, delayMs);
 }
 
-function broadcastJobsUpdated(jobs) {
+function broadcastJobsUpdated(jobs, queuedJobs = null) {
   try {
-    const res = chrome.runtime.sendMessage({ type: "JOBS_UPDATED", jobs });
+    const msg = { type: "JOBS_UPDATED", jobs };
+    if (Array.isArray(queuedJobs)) {
+      msg.queuedJobs = queuedJobs;
+    }
+    const res = chrome.runtime.sendMessage(msg);
     if (res && typeof res.catch === "function") {
       res.catch(() => {});
     }
@@ -1120,8 +1253,158 @@ function broadcastJobsUpdated(jobs) {
   }
 }
 
+function countActiveJobsFromList(jobs) {
+  if (!Array.isArray(jobs)) return 0;
+  return jobs.filter((j) =>
+    ACTIVE_JOB_STATUSES.has(String((j && j.status) || "").toLowerCase())
+  ).length;
+}
+
+async function getLiveActiveJobCount(polledJobs = null) {
+  let jobsList = Array.isArray(polledJobs) ? polledJobs : null;
+  if (!jobsList) {
+    try {
+      const res = await sendToNativeHost({ action: "get_jobs" });
+      if (res && res.ok && Array.isArray(res.jobs)) {
+        jobsList = res.jobs;
+      }
+    } catch {
+      jobsList = null;
+    }
+  }
+
+  const stored = await withSessionLock(async () => {
+    const data = await chrome.storage.session.get(ACTIVE_JOBS_STORAGE_KEY);
+    return (data && data[ACTIVE_JOBS_STORAGE_KEY] && typeof data[ACTIVE_JOBS_STORAGE_KEY] === "object")
+      ? data[ACTIVE_JOBS_STORAGE_KEY]
+      : {};
+  });
+
+  if (!jobsList) {
+    return Object.keys(stored).length;
+  }
+
+  const activeIds = new Set();
+  const seenIds = new Set();
+  for (const job of jobsList) {
+    if (!job || !job.job_id) continue;
+    seenIds.add(job.job_id);
+    if (ACTIVE_JOB_STATUSES.has(String(job.status || "").toLowerCase())) {
+      activeIds.add(job.job_id);
+    }
+  }
+
+  const now = Date.now();
+  for (const [jid, meta] of Object.entries(stored)) {
+    if (!seenIds.has(jid) && meta && typeof meta.startedAt === "number" && now - meta.startedAt < 2500) {
+      activeIds.add(jid);
+    }
+  }
+
+  return activeIds.size;
+}
+
+async function dispatchQueuedJobsLocked({ polledJobs = null, flushAll = false } = {}) {
+  const { queueEnabled, queueMaxConcurrent, threads } = await readQueueSettings();
+  const queue = await readQueuedJobs();
+  if (queue.length === 0) {
+    return {
+      dispatchedCount: 0,
+      remainingQueue: [],
+      queueEnabled,
+      queueMaxConcurrent,
+      threads
+    };
+  }
+
+  const shouldFlushAll = flushAll || !queueEnabled;
+  let activeCount = shouldFlushAll ? 0 : await getLiveActiveJobCount(polledJobs);
+  let dispatchedCount = 0;
+  let launchAttempts = 0;
+  let latestSettings = { queueEnabled, queueMaxConcurrent, threads };
+
+  while (queue.length > 0 && (shouldFlushAll || activeCount < latestSettings.queueMaxConcurrent)) {
+    if (launchAttempts > 0) {
+      await sleepMs(QUEUE_DISPATCH_STAGGER_MS);
+    }
+    latestSettings = await readQueueSettings();
+    const effectiveFlush = flushAll || !latestSettings.queueEnabled;
+    if (launchAttempts > 0 && !effectiveFlush) {
+      activeCount = await getLiveActiveJobCount(null);
+      if (activeCount >= latestSettings.queueMaxConcurrent) {
+        break;
+      }
+    }
+    launchAttempts += 1;
+
+    const item = queue.shift();
+    await writeQueuedJobs(queue);
+    broadcastQueueUpdated({
+      queueEnabled: latestSettings.queueEnabled,
+      queueMaxConcurrent: latestSettings.queueMaxConcurrent,
+      threads: latestSettings.threads,
+      queuedJobs: sanitizeQueuedJobsForUI(queue)
+    });
+
+    const basePayload = item && item.payload && typeof item.payload === "object" ? item.payload : {};
+    const dispatchThreads = sanitizeThreads(latestSettings.threads);
+    const dispatchPayload = {
+      ...basePayload,
+      action: "download",
+      threads: dispatchThreads
+    };
+
+    const result = await sendToNativeHost(dispatchPayload);
+    if (result && result.ok) {
+      dispatchedCount += 1;
+      activeCount += 1;
+      const launchedJobId = result.job_id || result.jobId;
+      if (launchedJobId && !result.dryRun) {
+        await trackActiveDownloadJob({
+          jobId: launchedJobId,
+          title: item.titleHint || dispatchPayload.titleHint || dispatchPayload.targetUrl || "Video",
+          downloadDir: result.downloadDir || item.downloadDir || ""
+        });
+      }
+    } else {
+      notifyDownloadToast({
+        title: "Download Failed",
+        message: formatJobErrorReason(result && result.error)
+      });
+    }
+  }
+
+  if (dispatchedCount > 0) {
+    syncJobPollAlarm(true);
+    scheduleJobPoll(50);
+  }
+
+  broadcastQueueUpdated({
+    queueEnabled: latestSettings.queueEnabled,
+    queueMaxConcurrent: latestSettings.queueMaxConcurrent,
+    threads: latestSettings.threads,
+    queuedJobs: sanitizeQueuedJobsForUI(queue)
+  });
+
+  return {
+    dispatchedCount,
+    remainingQueue: queue,
+    queueEnabled: latestSettings.queueEnabled,
+    queueMaxConcurrent: latestSettings.queueMaxConcurrent,
+    threads: latestSettings.threads
+  };
+}
+
 async function processPolledJobs(jobs) {
-  const list = Array.isArray(jobs) ? jobs : [];
+  const rawList = Array.isArray(jobs) ? jobs : [];
+  const list = rawList.map((job) => {
+    if (!job || typeof job !== "object") return job;
+    const status = String(job.status || "").toLowerCase();
+    if (status === "failed" && job.error && RATE_LIMIT_ERROR_RE.test(String(job.error))) {
+      return { ...job, error: RATE_LIMIT_FRIENDLY_MESSAGE };
+    }
+    return job;
+  });
   const notificationsToFire = [];
 
   await withSessionLock(async () => {
@@ -1170,7 +1453,7 @@ async function processPolledJobs(jobs) {
         if (currentJobs[jid]) {
           delete currentJobs[jid];
           if (!cancelledJobIds.has(jid)) {
-            const errReason = String(job.error || "Download failed or was interrupted.").trim();
+            const errReason = formatJobErrorReason(job.error);
             notificationsToFire.push({
               title: "Download Failed",
               message: errReason,
@@ -1202,12 +1485,17 @@ async function processPolledJobs(jobs) {
   }
 
   await applyDownloadProgressBadge(list);
-  broadcastJobsUpdated(list);
 
-  const activeCount = list.filter((j) =>
-    ACTIVE_JOB_STATUSES.has(String((j && j.status) || "").toLowerCase())
-  ).length;
-  return activeCount;
+  const polledActiveCount = countActiveJobsFromList(list);
+  const dispatchRes = await withQueueLock(() => dispatchQueuedJobsLocked({ polledJobs: list }));
+  const queuedForUI = sanitizeQueuedJobsForUI(dispatchRes.remainingQueue);
+  broadcastJobsUpdated(list, queuedForUI);
+
+  return {
+    activeCount: polledActiveCount + dispatchRes.dispatchedCount,
+    queuedCount: dispatchRes.remainingQueue.length,
+    queuedJobs: queuedForUI
+  };
 }
 
 async function trackActiveDownloadJob({ jobId, title, downloadDir }) {
@@ -1253,9 +1541,9 @@ async function pollActiveDownloadJobs() {
     }
 
     consecutivePollErrors = 0;
-    const activeCount = await processPolledJobs(res.jobs);
+    const { activeCount, queuedCount } = await processPolledJobs(res.jobs);
 
-    if (activeCount > 0) {
+    if (activeCount > 0 || queuedCount > 0 || (await readQueuedJobs()).length > 0) {
       syncJobPollAlarm(true);
       scheduleJobPoll(JOB_POLL_INTERVAL_MS);
     } else {
@@ -1313,19 +1601,30 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
   });
 }
 
-// Resume polling automatically if the MV3 Service Worker wakes up while jobs are active
-(async () => {
+// Resume polling automatically if the MV3 Service Worker wakes up while jobs are active or queued
+async function resumeJobPollingIfNeeded() {
   try {
-    const stored = await chrome.storage.session.get(ACTIVE_JOBS_STORAGE_KEY);
+    const stored = await chrome.storage.session.get([ACTIVE_JOBS_STORAGE_KEY, QUEUED_JOBS_STORAGE_KEY]);
     const active = stored && stored[ACTIVE_JOBS_STORAGE_KEY];
-    if (active && typeof active === "object" && Object.keys(active).length > 0) {
+    const queued = stored && stored[QUEUED_JOBS_STORAGE_KEY];
+    const hasActive = Boolean(active && typeof active === "object" && Object.keys(active).length > 0);
+    const hasQueued = Array.isArray(queued) && queued.length > 0;
+    if (hasActive || hasQueued) {
       syncJobPollAlarm(true);
       scheduleJobPoll(600);
     }
   } catch {
     // Session storage unavailable
   }
-})();
+}
+
+if (chrome.runtime && chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    void resumeJobPollingIfNeeded();
+  });
+}
+
+void resumeJobPollingIfNeeded();
 
 // ---------------------------------------------------------------------------
 // Popup <-> Service Worker RPC Handler
@@ -1487,7 +1786,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === "TRIGGER_DOWNLOAD") {
+  if (message.type === "TRIGGER_DOWNLOAD" || message.type === "START_DOWNLOAD") {
     (async () => {
       try {
         const {
@@ -1532,6 +1831,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           });
         }
 
+        const requestedThreads = sanitizeThreads(threads);
         const nativePayload = {
           action: "download",
           mode: mode || "extractor",
@@ -1544,7 +1844,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           origin: origin || "",
           userAgent: userAgent || navigator.userAgent || "",
           quality: quality || "best",
-          threads: threads === undefined ? 8 : threads,
+          threads: requestedThreads,
           sendCookies: Boolean(sendCookies),
           cookies
         };
@@ -1555,24 +1855,112 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           nativePayload.open_folder_on_finish = openFolderOnFinish;
         }
 
-        const result = await sendToNativeHost(nativePayload);
         const cleanTitle = String(titleHint || targetUrl || "Video").replace(/\s+/g, " ").trim().slice(0, 200);
-        if (result && result.ok) {
-          const launchedJobId = result.job_id || result.jobId;
-          if (launchedJobId && !result.dryRun) {
-            await trackActiveDownloadJob({
-              jobId: launchedJobId,
-              title: cleanTitle,
-              downloadDir: result.downloadDir || (typeof downloadDir === "string" ? downloadDir.trim() : "")
+        const { queueEnabled } = await readQueueSettings();
+
+        if (!queueEnabled) {
+          const result = await sendToNativeHost(nativePayload);
+          if (result && result.ok) {
+            const launchedJobId = result.job_id || result.jobId;
+            if (launchedJobId && !result.dryRun) {
+              await trackActiveDownloadJob({
+                jobId: launchedJobId,
+                title: cleanTitle,
+                downloadDir: result.downloadDir || (typeof downloadDir === "string" ? downloadDir.trim() : "")
+              });
+            }
+          } else {
+            notifyDownloadToast({
+              title: "Download Failed",
+              message: formatJobErrorReason(result && result.error)
             });
           }
-        } else {
-          notifyDownloadToast({
-            title: "Download Failed",
-            message: (result && result.error) || "Failed to launch local download job."
-          });
+          safeSendResponse(sendResponse, result);
+          return;
         }
-        safeSendResponse(sendResponse, result);
+
+        const outcome = await withQueueLock(async () => {
+          const settings = await readQueueSettings();
+          const dispatchThreads = sanitizeThreads(
+            threads !== undefined ? requestedThreads : settings.threads
+          );
+          if (!settings.queueEnabled) {
+            nativePayload.threads = dispatchThreads;
+            const result = await sendToNativeHost(nativePayload);
+            if (result && result.ok) {
+              const launchedJobId = result.job_id || result.jobId;
+              if (launchedJobId && !result.dryRun) {
+                await trackActiveDownloadJob({
+                  jobId: launchedJobId,
+                  title: cleanTitle,
+                  downloadDir: result.downloadDir || (typeof downloadDir === "string" ? downloadDir.trim() : "")
+                });
+              }
+            } else {
+              notifyDownloadToast({
+                title: "Download Failed",
+                message: formatJobErrorReason(result && result.error)
+              });
+            }
+            return result;
+          }
+
+          const activeCount = await getLiveActiveJobCount(null);
+          if (activeCount < settings.queueMaxConcurrent) {
+            nativePayload.threads = dispatchThreads;
+            const result = await sendToNativeHost(nativePayload);
+            if (result && result.ok) {
+              const launchedJobId = result.job_id || result.jobId;
+              if (launchedJobId && !result.dryRun) {
+                await trackActiveDownloadJob({
+                  jobId: launchedJobId,
+                  title: cleanTitle,
+                  downloadDir: result.downloadDir || (typeof downloadDir === "string" ? downloadDir.trim() : "")
+                });
+              }
+            } else {
+              notifyDownloadToast({
+                title: "Download Failed",
+                message: formatJobErrorReason(result && result.error)
+              });
+            }
+            return { ...result, effectiveThreads: dispatchThreads };
+          }
+
+          const queue = await readQueuedJobs();
+          const entry = {
+            queueId: `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            queuedAt: Date.now(),
+            titleHint: cleanTitle,
+            quality: nativePayload.quality,
+            requestedThreads,
+            downloadDir: typeof downloadDir === "string" ? downloadDir.trim() : "",
+            targetUrl: targetUrl || "",
+            payload: nativePayload
+          };
+          queue.push(entry);
+          await writeQueuedJobs(queue);
+
+          syncJobPollAlarm(true);
+          scheduleJobPoll(JOB_POLL_INTERVAL_MS);
+
+          const queuedJobs = sanitizeQueuedJobsForUI(queue);
+          broadcastQueueUpdated({
+            queueEnabled: settings.queueEnabled,
+            queueMaxConcurrent: settings.queueMaxConcurrent,
+            queuedJobs
+          });
+
+          return {
+            ok: true,
+            queued: true,
+            queueId: entry.queueId,
+            position: queue.length,
+            queuedJobs
+          };
+        });
+
+        safeSendResponse(sendResponse, outcome);
       } catch (err) {
         const errMsg = err && err.message ? err.message : String(err);
         notifyDownloadToast({
@@ -1641,6 +2029,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (typeof message.openFolderOnFinish === "boolean") {
           payload.openFolderOnFinish = message.openFolderOnFinish;
         }
+        if (message.threads !== undefined || message.concurrent_fragments !== undefined) {
+          const sanitized = sanitizeThreads(
+            message.threads !== undefined ? message.threads : message.concurrent_fragments
+          );
+          payload.threads = sanitized;
+          payload.concurrent_fragments = sanitized;
+        }
         const result = await sendToNativeHost(payload);
         safeSendResponse(sendResponse, { ...result, extensionId: chrome.runtime.id });
       } catch (err) {
@@ -1690,9 +2085,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       try {
         const res = await sendToNativeHost({ action: "get_jobs" });
+        let queuedJobs = [];
         if (res && res.ok && Array.isArray(res.jobs)) {
-          const activeCount = await processPolledJobs(res.jobs);
-          if (activeCount > 0) {
+          const processed = await processPolledJobs(res.jobs);
+          queuedJobs = processed.queuedJobs;
+          if (processed.activeCount > 0 || processed.queuedCount > 0 || (await readQueuedJobs()).length > 0) {
             syncJobPollAlarm(true);
             if (jobPollTimer === null && !jobPollInFlight) {
               scheduleJobPoll(JOB_POLL_INTERVAL_MS);
@@ -1700,12 +2097,127 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           } else {
             stopJobPolling();
           }
+        } else {
+          queuedJobs = sanitizeQueuedJobsForUI(await readQueuedJobs());
         }
-        safeSendResponse(sendResponse, { ...res, extensionId: chrome.runtime.id });
+        safeSendResponse(sendResponse, { ...res, queuedJobs, extensionId: chrome.runtime.id });
       } catch (err) {
         safeSendResponse(sendResponse, {
           ok: false,
           jobs: [],
+          queuedJobs: [],
+          error: err && err.message ? err.message : String(err),
+          extensionId: chrome.runtime.id
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "GET_QUEUE_STATE") {
+    (async () => {
+      try {
+        const { queueEnabled, queueMaxConcurrent, threads } = await readQueueSettings();
+        const queue = await readQueuedJobs();
+        safeSendResponse(sendResponse, {
+          ok: true,
+          queueEnabled,
+          queueMaxConcurrent,
+          threads,
+          queuedJobs: sanitizeQueuedJobsForUI(queue),
+          extensionId: chrome.runtime.id
+        });
+      } catch (err) {
+        safeSendResponse(sendResponse, {
+          ok: false,
+          queueEnabled: false,
+          queueMaxConcurrent: 2,
+          threads: 8,
+          queuedJobs: [],
+          error: err && err.message ? err.message : String(err),
+          extensionId: chrome.runtime.id
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "CANCEL_QUEUED_JOB") {
+    (async () => {
+      const queueId = String(message.queueId || message.queue_id || "").trim();
+      try {
+        const outcome = await withQueueLock(async () => {
+          const { queueEnabled, queueMaxConcurrent, threads } = await readQueueSettings();
+          const queue = await readQueuedJobs();
+          const nextQueue = queue.filter((item) => item && item.queueId !== queueId);
+          const removed = nextQueue.length !== queue.length;
+          if (removed) {
+            await writeQueuedJobs(nextQueue);
+          }
+          const queuedJobs = sanitizeQueuedJobsForUI(nextQueue);
+          broadcastQueueUpdated({ queueEnabled, queueMaxConcurrent, threads, queuedJobs });
+          return { ok: true, removed, queuedJobs };
+        });
+        safeSendResponse(sendResponse, { ...outcome, extensionId: chrome.runtime.id });
+      } catch (err) {
+        safeSendResponse(sendResponse, {
+          ok: false,
+          error: err && err.message ? err.message : String(err),
+          extensionId: chrome.runtime.id
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "UPDATE_QUEUE_SETTINGS") {
+    (async () => {
+      try {
+        const outcome = await withQueueLock(async () => {
+          const prev = await readQueueSettings();
+          const hasEnabled = typeof message.queueEnabled === "boolean";
+          const hasMax = message.queueMaxConcurrent !== undefined;
+          const hasThreads = message.threads !== undefined;
+          const next = await writeQueueSettings({
+            queueEnabled: hasEnabled ? message.queueEnabled : prev.queueEnabled,
+            queueMaxConcurrent: hasMax ? message.queueMaxConcurrent : prev.queueMaxConcurrent,
+            threads: hasThreads ? message.threads : prev.threads
+          });
+
+          let dispatchedCount = 0;
+          let remainingQueue = await readQueuedJobs();
+
+          if (prev.queueEnabled && !next.queueEnabled && remainingQueue.length > 0) {
+            const flushed = await dispatchQueuedJobsLocked({ flushAll: true });
+            dispatchedCount = flushed.dispatchedCount;
+            remainingQueue = flushed.remainingQueue;
+          } else if (next.queueEnabled && remainingQueue.length > 0 && next.queueMaxConcurrent > prev.queueMaxConcurrent) {
+            const dispatched = await dispatchQueuedJobsLocked();
+            dispatchedCount = dispatched.dispatchedCount;
+            remainingQueue = dispatched.remainingQueue;
+          }
+
+          const queuedJobs = sanitizeQueuedJobsForUI(remainingQueue);
+          broadcastQueueUpdated({
+            queueEnabled: next.queueEnabled,
+            queueMaxConcurrent: next.queueMaxConcurrent,
+            threads: next.threads,
+            queuedJobs
+          });
+
+          return {
+            ok: true,
+            queueEnabled: next.queueEnabled,
+            queueMaxConcurrent: next.queueMaxConcurrent,
+            threads: next.threads,
+            dispatchedCount,
+            queuedJobs
+          };
+        });
+        safeSendResponse(sendResponse, { ...outcome, extensionId: chrome.runtime.id });
+      } catch (err) {
+        safeSendResponse(sendResponse, {
+          ok: false,
           error: err && err.message ? err.message : String(err),
           extensionId: chrome.runtime.id
         });
@@ -1783,6 +2295,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === "SELF_UPDATE") {
     (async () => {
       try {
+        const queuedJobs = await readQueuedJobs();
+        const activeCount = await getLiveActiveJobCount(null);
+        if (queuedJobs.length > 0 || activeCount > 0) {
+          safeSendResponse(sendResponse, {
+            ok: false,
+            error: "Cannot update while downloads are active or queued. Wait for them to finish or cancel them first.",
+            extensionId: chrome.runtime.id
+          });
+          return;
+        }
         const zipUrl = String(message.zipUrl || message.zip_url || "").trim();
         const res = await sendToNativeHost({ action: "self_update", zip_url: zipUrl });
         safeSendResponse(sendResponse, { ...res, extensionId: chrome.runtime.id });

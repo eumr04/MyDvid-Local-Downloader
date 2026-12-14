@@ -290,6 +290,121 @@ body {
   width: 165px;
 }
 
+.setting-threads-block {
+  gap: 4px;
+}
+
+.threads-connection-note {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.threads-connection-note.is-warning {
+  color: #fbbf24;
+  background: var(--warn-subtle);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+
+.setting-label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.info-tip-btn {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid rgba(139, 149, 167, 0.45);
+  background: rgba(139, 149, 167, 0.14);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.info-tip-btn:hover,
+.info-tip-btn:focus-visible {
+  outline: none;
+  color: var(--sky);
+  border-color: rgba(56, 189, 248, 0.7);
+  background: var(--sky-subtle);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.info-tooltip-popover {
+  position: fixed;
+  z-index: 9999;
+  max-width: 248px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #0b0e14;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  user-select: none;
+}
+
+.info-tooltip-popover::after {
+  content: "";
+  position: absolute;
+  left: var(--arrow-left, 50%);
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: #0b0e14;
+  border-right: 1px solid rgba(56, 189, 248, 0.42);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.42);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.info-tooltip-popover.is-below::after {
+  bottom: auto;
+  top: -5px;
+  border-right: none;
+  border-bottom: none;
+  border-left: 1px solid rgba(56, 189, 248, 0.42);
+  border-top: 1px solid rgba(56, 189, 248, 0.42);
+}
+
+.setting-queue-block {
+  gap: 7px;
+}
+
+.queue-settings-subrow {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.queue-limit-select {
+  width: 132px;
+}
+
+.queue-thread-cap-caption {
+  font-size: 10.5px;
+  color: #93c5fd;
+  line-height: 1.35;
+}
+
 /* Toggle Switch */
 .switch {
   position: relative;
@@ -514,8 +629,11 @@ body {
   cursor: pointer;
 }
 
-.threads-select {
-  width: 112px;
+.threads-input {
+  width: 72px;
+  text-align: center;
+  font-weight: 600;
+  cursor: text;
 }
 
 .select-input:focus {
@@ -702,6 +820,73 @@ body {
 }
 
 /* Active Downloads Section & Cards */
+.queue-control-bar {
+  position: relative;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.queue-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.queue-status-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-thread-pill {
+  flex-shrink: 0;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-subtle);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  white-space: nowrap;
+}
+
+.queue-thread-pill.is-warning {
+  background: var(--warn-subtle);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.queue-limit-dropdown {
+  flex: 0 0 auto;
+  width: 100px;
+}
+
+.queue-limit-trigger {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.queue-limit-menu {
+  left: auto;
+  right: 0;
+  min-width: 114px;
+  z-index: 45;
+}
+
 .active-downloads-section {
   display: flex;
   flex-direction: column;
@@ -767,6 +952,16 @@ body {
 .download-job-card.status-cancelled {
   border-color: rgba(239, 68, 68, 0.28);
   opacity: 0.85;
+}
+
+.download-job-card.status-queued {
+  border-color: rgba(245, 158, 11, 0.35);
+  border-style: dashed;
+  background: rgba(23, 27, 38, 0.72);
+}
+
+.download-job-card.status-queued .job-status-label {
+  color: #fbbf24;
 }
 
 .job-top-row {
@@ -905,9 +1100,12 @@ body {
 .job-error-text {
   font-size: 10.5px;
   color: #fca5a5;
+  line-height: 1.35;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .card {
@@ -1363,7 +1561,7 @@ body {
   color: #93c5fd;
 }
 
-#settingsPanel:not([hidden]):not(.hidden) ~ * {
+#settingsPanel:not([hidden]):not(.hidden) ~ *:not(#settingsInfoTooltip) {
   display: none !important;
 }
 

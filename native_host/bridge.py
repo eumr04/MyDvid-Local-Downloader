@@ -1292,6 +1292,11 @@ def handle_update_settings(msg: dict[str, Any]) -> dict[str, Any]:
     elif "open_folder_on_finish" in msg:
         raw_cfg["open_folder_on_finish"] = bool(msg["open_folder_on_finish"])
 
+    if "threads" in msg:
+        raw_cfg["concurrent_fragments"] = validate_threads(msg["threads"])
+    elif "concurrent_fragments" in msg:
+        raw_cfg["concurrent_fragments"] = validate_threads(msg["concurrent_fragments"])
+
     save_raw_config(raw_cfg)
     refreshed_cfg = load_config()
     return {
@@ -1299,6 +1304,7 @@ def handle_update_settings(msg: dict[str, Any]) -> dict[str, Any]:
         "downloadDir": resolve_download_dir(refreshed_cfg),
         "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
         "openFolderOnFinish": bool(refreshed_cfg.get("open_folder_on_finish", True)),
+        "concurrentFragments": int(refreshed_cfg.get("concurrent_fragments") or DEFAULT_THREADS),
     }
 
 
@@ -1719,7 +1725,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {
             "ok": True,
-            "version": "1.2.1",
+            "version": "1.3.0",
             "jsRuntime": detect_js_runtime(cfg),
             "downloadDir": resolve_download_dir(cfg),
             "rawDownloadDir": raw_cfg.get("download_dir", DEFAULT_DOWNLOAD_DIR_RAW),
@@ -1732,7 +1738,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
     if action == "open_folder":
         return handle_open_folder(msg, cfg)
 
-    if action == "update_settings":
+    if action in ("update_settings", "save_config"):
         return handle_update_settings(msg)
 
     if action == "get_tools_status":
@@ -1933,7 +1939,10 @@ def main() -> int:
             msg = read_native_message()
             if msg is None:
                 return 0
-            response = handle_request(msg)
+            try:
+                response = handle_request(msg)
+            except Exception as req_exc:
+                response = {"ok": False, "error": str(req_exc)}
             send_native_message(response)
     except Exception as exc:
         try:

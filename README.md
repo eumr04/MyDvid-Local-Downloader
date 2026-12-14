@@ -5,8 +5,9 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 
 ---
 
-## What's New in v1.2.1
+## What's New in v1.3.0
 
+- **Optional Download Queue Mode & Dynamic Thread Scaling:** Limit parallel downloads (`1`–`5`) with an inline `#queueControlBar`, queued cards, `1.5s` staggered launches, MV3 background auto-dequeue, and two-way thread auto-tuning (`1->8`, `2->8`, `3->5`, `4->4`, `5->3` targeting `<= 16` total connections) with full manual user override, HTTP 429/403 rate-limit diagnostics, and interactive `!` Settings info tooltips.
 - **Live-Updating Quality Dropdown:** Custom dark-themed quality dropdown (`#qualityDropdown`) updates available resolutions in real time even while open during background `yt-dlp` probing, with an inline `"Syncing available qualities..."` indicator and full keyboard navigation.
 - **Zero-Terminal Multi-Download Progress UI & Toolbar Badge:** Runs `yt-dlp` and `FFmpeg` silently in the background (`CREATE_NO_WINDOW`) with concurrent **"Active Downloads"** cards inside the popup (animated progress bar, percentage, speed, ETA, `✕` cancel/dismiss, and click-to-reveal on completed cards), persistent `connectNative` polling while jobs are active, and live toolbar badge progress (`44%`, or `2·44%` for concurrent jobs).
 - **Zero-Input Fixed Extension ID & Automatic `Deno` + `FFmpeg` Setup:** `setup.bat` / `install.ps1` automatically provisions Python 3.13, `yt-dlp`, `FFmpeg` (with direct zip fallback), and `Deno` (for YouTube EJS challenges) while locking Native Messaging to the fixed Extension ID (`ngdlfplnglbaaeapjkoapondmjojamie`) without manual ID copying.
@@ -22,7 +23,7 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 ## Key Features
 
 - **100% Local & Zero Open Ports:** Uses Chromium Native Messaging (`stdin`/`stdout` `<I` length-prefixed binary pipe) locked via Windows Registry `allowed_origins` to your exact Extension ID—no local HTTP servers, no cloud proxies, and zero telemetry.
-- **Decluttered Popup & Settings Gear Drawer (`⚙`):** Keep the main popup focused on **Page Extractor**, **Detected Streams**, and quick **Quality** selection, with one-click **Open Downloads Folder (`📂`)** and a slide-down **Settings** drawer for custom download folder (`Browse...` / `Reset`), post-download Explorer reveal (`explorer /select`), default quality, concurrent threads (`4`–`16`), and browser cookies.
+- **Decluttered Popup & Settings Gear Drawer (`⚙`):** Keep the main popup focused on **Page Extractor**, **Detected Streams**, and quick **Quality** selection, with one-click **Open Downloads Folder (`📂`)** and a slide-down **Settings** drawer for custom download folder (`Browse...` / `Reset`), post-download Explorer reveal (`explorer /select`), default quality, download threads (`1`–`16`), optional Download Queue Mode (`1`–`5` parallel), and browser cookies.
 - **Dual-Mode Smart Capture:**
   - **Mode 1 — HLS & DASH Stream Sniffer:** Non-blocking `webRequest.onBeforeSendHeaders` (`extraHeaders`) captures `.m3u8` and `.mpd` manifests along with exact `Referer`, `Origin` (preserving strict iframe/CDN origin checks), `User-Agent`, and `Cookie` headers. Displays both **`HLS MASTER`** (with parsed `#EXT-X-STREAM-INF` / MPD resolution tiers) and **`HLS VARIANT`** streams side-by-side without hiding single-track variants.
   - **Mode 2 — Dedicated Page Extractor:** One-click `yt-dlp` extraction for supported video pages (or automatic fallback when no raw manifest is present), plus on-demand resolution probing (`↻`).
