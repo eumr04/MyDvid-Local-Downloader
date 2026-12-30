@@ -2,11 +2,16 @@
 
 All notable changes to **MyDvid Local Downloader** are documented in this file.
 
-## [Unreleased]
+## [1.3.2] - 2026-12-30
 
 ### Added
-- **Full Chinese Localization:** Automatic Chinese UI across the extension (popup, settings, notifications, `_locales` metadata), installation/uninstall scripts (`install.ps1`, `uninstall.ps1`, `setup.bat`), and native host (`bridge.py`, `runner.py`) whenever the Windows/Chromium UI language is Chinese; English environments remain unchanged. A **Language** selector (`Auto (System)` / `English` / `简体中文` / `繁體中文`) in Settings lets users override and persist the preference, syncing to the background service worker as well. Both Simplified (`zh-CN`) and Traditional (`zh-TW`, `zh-HK`, `zh-Hant`) Chinese variants are supported, including a full Traditional Chinese dictionary and `_locales/zh_TW` metadata. Added `README.zh-CN.md` with a language switcher in `README.md`.
-- **Stream Link Expand & Copy:** Each detected stream now has a collapse/expand toggle next to its Download button to reveal the full stream URL, plus a one-click Copy button that writes the URL to the clipboard with visual feedback.
+- **Full Chinese Localization (`zh-CN` & `zh-TW`) & Language Switcher (PR #1 by `@aonzey`):** Added automatic Simplified and Traditional Chinese localization across the extension UI (popup, settings, notifications, `_locales/en`, `_locales/zh_CN`, `_locales/zh_TW`), Windows installers (`install.ps1`, `uninstall.ps1`), and native host console output, plus a persisted **Language** selector (`Auto (System)` / `English` / `简体中文` / `繁體中文`) in Settings synced live to the MV3 Service Worker and `README.zh-CN.md`.
+- **Stream Link Expand & Copy (PR #1 by `@aonzey`):** Added a collapse/expand toggle next to each detected stream's Download button to inspect the full stream URL safely (`textContent`) with one-click clipboard copy and visual confirmation.
+- **Language-Independent Switcher Safeguards:** Added a crisp inline SVG globe icon (`currentColor`), universal trilingual tooltip/aria-label (`Language / 语言 / 語言`), explicit endonym `lang`/`dir` attributes (`English`, `简体中文`, `繁體中文`), and keyboard `:focus-visible` styling so users can always locate the Language control and switch back cleanly.
+
+### Fixed & Hardened
+- **Canonical English Wire Protocol & Whitelisted Folder Picker `ui_lang`:** Kept all `bridge.py` and `runner.py` JSON wire payloads in canonical English for client-side localization across `en`, `zh-CN`, and `zh-TW` (single source of truth in `extension/i18n.js` with 253 dictionary keys and 22 dynamic error/summary prefixes), while passing an optional `ui_lang` strictly validated against a hardcoded whitelist on `pick_folder` to localize the native Windows folder dialog safely.
+- **i18n Runtime & Security Hardening:** Replaced stale module-load translations with runtime `t(...)` helpers (`getRateLimitFriendlyMessage()`, raw `CWS_YOUTUBE_POLICY_NOTICE`), awaited `langReady` across MV3 Service Worker wakeups, upgraded locale matching to standard BCP 47 `Intl.Locale` + `.maximize()`, replaced `.innerHTML` rich-text localization with safe DOM node builders (`createElement`/`textContent`), kept `setup.bat` pure ASCII + CRLF, upgraded Windows UI language detection to `GetUserPreferredUILanguages` (with `ERROR_INSUFFICIENT_BUFFER` handling and `GetUserDefaultUILanguage` fallback), and refined Taiwan `zh-TW` terminology.
 
 ## [1.3.1] - 2026-12-14
 

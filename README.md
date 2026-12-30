@@ -7,8 +7,10 @@ Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host
 
 ---
 
-## What's New in v1.3.1
+## What's New in v1.3.2
 
+- **Full Chinese Localization (`zh-CN` & `zh-TW`) & Language Switcher:** Automatic Simplified and Traditional Chinese UI following browser/Windows locale (`Intl.Locale` + `GetUserPreferredUILanguages`), a Settings **Language** selector (`Auto (System)` / `English` / `简体中文` / `繁體中文`) with an unmistakable inline SVG globe icon and endonym safeguards, canonical English native-host wire protocol with client-side translation, and `README.zh-CN.md`.
+- **Stream Link Expand & Copy:** Expand any detected stream card to inspect its full `.m3u8` / `.mpd` URL and copy it to the clipboard in one click.
 - **Network-Resilient Download Recovery & Tiered Staging GC:** Preserves `.part` staging files on internet disconnects (`--socket-timeout 10 --continue`), pauses active jobs as `paused_offline` while freezing the queue, auto-resumes across MV3 Service Worker wakeups when connectivity returns, exposes manual Resume/Retry (`↻`) buttons on paused/failed cards, and automatically prunes orphaned staging dirs (`15m`), stale `failed` jobs (`2h`), and stale `paused_offline` jobs (`6h`).
 - **Optional Download Queue Mode & Dynamic Thread Scaling:** Limit parallel downloads (`1`–`5`) with an inline `#queueControlBar`, queued cards, `1.5s` staggered launches, MV3 background auto-dequeue, and two-way thread auto-tuning (`1->8`, `2->8`, `3->5`, `4->4`, `5->3` targeting `<= 16` total connections) with `preQueueThreads` restore, full Settings **Reset**, manual user override, HTTP 429/403 rate-limit diagnostics, and interactive `!` Settings info tooltips.
 - **Live-Updating Quality Dropdown:** Custom dark-themed quality dropdown (`#qualityDropdown`) updates available resolutions in real time even while open during background `yt-dlp` probing, with an inline `"Syncing available qualities..."` indicator and full keyboard navigation.
