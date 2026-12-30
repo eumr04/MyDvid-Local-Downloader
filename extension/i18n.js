@@ -293,12 +293,31 @@ const ZH_DICT = Object.freeze({
 
 /**
  * Rich-text fragments containing inline markup (<strong>, <code>) that cannot be
- * translated by per-text-node lookup. Referenced via data-i18n-html attributes.
+ * translated by per-text-node lookup. Referenced via data-i18n-html attributes
+ * and rendered via safe DOM node creation (no innerHTML).
  */
-const ZH_HTML = Object.freeze({
-  onboardingStep1: "下载并解压 <strong>MyDvid 配套程序包</strong>。",
-  onboardingStep2: "双击 <code>setup.bat</code> 安装依赖（<code>yt-dlp</code>、<code>FFmpeg</code>、<code>Python</code>）并注册宿主程序。",
-  onboardingStep3: "点击下方<strong>「重试连接」</strong>。"
+const ZH_RICH = Object.freeze({
+  onboardingStep1: Object.freeze([
+    "下载并解压 ",
+    Object.freeze({ tag: "strong", text: "MyDvid 配套程序包" }),
+    "。"
+  ]),
+  onboardingStep2: Object.freeze([
+    "双击 ",
+    Object.freeze({ tag: "code", text: "setup.bat" }),
+    " 安装依赖（",
+    Object.freeze({ tag: "code", text: "yt-dlp" }),
+    "、",
+    Object.freeze({ tag: "code", text: "FFmpeg" }),
+    "、",
+    Object.freeze({ tag: "code", text: "Python" }),
+    "）并注册宿主程序。"
+  ]),
+  onboardingStep3: Object.freeze([
+    "点击下方",
+    Object.freeze({ tag: "strong", text: "「重试连接」" }),
+    "。"
+  ])
 });
 
 /**
@@ -323,35 +342,35 @@ const ZH_ERROR_PREFIXES = Object.freeze([
 ]);
 
 const ZH_TW_DICT = Object.freeze({
-  // Traditional Chinese (Taiwan) — generated from ZH_DICT with locale-aligned terminology
-  "Checking local Native Host...": "正在檢測本地原生宿主...",
+  // Traditional Chinese (Taiwan) — aligned with Microsoft Taiwan (zh-TW) UI terminology
+  "Checking local Native Host...": "正在偵測本機原生宿主...",
   "Open Downloads Folder": "開啟下載資料夾",
   "Settings": "設定",
-  "Clear captured streams for this tab": "清除此標籤頁捕獲的流",
+  "Clear captured streams for this tab": "清除此分頁擷取的串流",
   "Clear": "清除",
   "Close Settings": "關閉設定",
   "Download Folder": "下載資料夾",
   "Browse...": "瀏覽...",
   "Reset all settings to defaults": "將所有設定恢復為預設值",
-  "Reset": "重置",
+  "Reset": "重設",
   "Auto-Open Folder on Finish": "完成後自動開啟資料夾",
   "About Auto-Open Folder on Finish": "關於「完成後自動開啟資料夾」",
-  "Automatically opens Windows Explorer and highlights the finished file when a download completes.": "下載完成時自動開啟 Windows 資源管理器並高亮顯示已下載的檔案。",
-  "Open folder & highlight file": "開啟資料夾並高亮檔案",
-  "Reveal and highlight the finished file in Windows Explorer": "在 Windows 資源管理器中顯示並高亮已完成的檔案",
+  "Automatically opens Windows Explorer and highlights the finished file when a download completes.": "下載完成時自動開啟 Windows 檔案總管並醒目顯示已下載的檔案。",
+  "Open folder & highlight file": "開啟資料夾並醒目顯示檔案",
+  "Reveal and highlight the finished file in Windows Explorer": "在 Windows 檔案總管中顯示並標示已完成的檔案",
   "Default Quality": "預設畫質",
   "Auto-Best": "自動最佳",
   "Audio Only (M4A/MP3)": "僅音訊（M4A/MP3）",
   "Download Threads": "下載執行緒數",
   "About Download Threads": "關於「下載執行緒數」",
-  "Parallel connections per video (yt-dlp -N). Higher speeds up single downloads, but high values with multiple active videos can trigger HTTP 429 limits.": "每個影片的並行連線數（yt-dlp -N）。數值越大，單個下載越快；但同時下載多個影片時，過高的數值可能觸發 HTTP 429 限流。",
+  "Parallel connections per video (yt-dlp -N). Higher speeds up single downloads, but high values with multiple active videos can trigger HTTP 429 limits.": "每個影片的並行連線數（yt-dlp -N）。數值越大，單一影片下載越快；但同時下載多個影片時，過高的數值可能觸發 HTTP 429 限流。",
   "Total max connections: {total} (safe <= 16)": "最大總連線數：{total}（安全範圍 ≤ 16）",
   "Total max connections: 8 (safe <= 16)": "最大總連線數：8（安全範圍 ≤ 16）",
   "Download Queue Mode": "下載佇列模式",
   "About Download Queue Mode": "關於「下載佇列模式」",
-  "Limits how many videos download at once to prevent websites from blocking your IP (HTTP 429), and auto-tunes Download Threads.": "限制同時下載的影片數量，避免網站封禁您的 IP（HTTP 429），並自動調整「下載執行緒數」。",
+  "Limits how many videos download at once to prevent websites from blocking your IP (HTTP 429), and auto-tunes Download Threads.": "限制同時下載的影片數量，避免網站封鎖您的 IP（HTTP 429），並自動調整「下載執行緒數」。",
   "Limit parallel downloads & auto-tune threads": "限制並行下載數並自動調整執行緒",
-  "Queue excess downloads and auto-tune Download Threads": "將超出的下載排隊並自動調整下載執行緒數",
+  "Queue excess downloads and auto-tune Download Threads": "將超出的下載排入佇列並自動調整下載執行緒數",
   "Max Concurrent Downloads": "最大同時下載數",
   "About Max Concurrent Downloads": "關於「最大同時下載數」",
   "Sets parallel downloads (1–5) and automatically adjusts Download Threads to keep total connections within a safe limit (<= 16).": "設定並行下載數（1–5），並自動調整「下載執行緒數」以將總連線數控制在安全範圍內（≤ 16）。",
@@ -362,20 +381,20 @@ const ZH_TW_DICT = Object.freeze({
   "5 parallel": "5 個並行",
   "Auto-tuned target: {rec} threads/video (max {maxConn} connections)": "自動調整目標：每個影片 {rec} 執行緒（最多 {maxConn} 個連線）",
   "Auto-tuned target: 8 threads/video (max 16 connections)": "自動調整目標：每個影片 8 執行緒（最多 16 個連線）",
-  "Recommended: {rec} threads/video · Using manual override ({actual}T)": "推薦：每個影片 {rec} 執行緒 · 當前為手動設定（{actual}T）",
-  "Include Browser Session Cookies": "包含瀏覽器會話 Cookie",
-  "About Include Browser Session Cookies": "關於「包含瀏覽器會話 Cookie」",
-  "Sends your active browser cookies to yt-dlp so private, age-restricted, or member-only videos can be downloaded.": "將當前瀏覽器的 Cookie 傳送給 yt-dlp，以便下載私密、年齡限制或會員專屬影片。",
-  "Ephemeral local cookiejar for protected videos": "為受保護影片使用臨時本地 Cookie 檔案",
-  "Send domain-scoped browser cookies to yt-dlp": "向 yt-dlp 傳送按域名範圍劃分的瀏覽器 Cookie",
+  "Recommended: {rec} threads/video · Using manual override ({actual}T)": "建議：每個影片 {rec} 執行緒 · 目前為手動設定（{actual}T）",
+  "Include Browser Session Cookies": "包含瀏覽器工作階段 Cookie",
+  "About Include Browser Session Cookies": "關於「包含瀏覽器工作階段 Cookie」",
+  "Sends your active browser cookies to yt-dlp so private, age-restricted, or member-only videos can be downloaded.": "將目前瀏覽器的 Cookie 傳送給 yt-dlp，以便下載私密、年齡限制或會員專屬影片。",
+  "Ephemeral local cookiejar for protected videos": "為受保護影片使用暫存本機 Cookie 檔案",
+  "Send domain-scoped browser cookies to yt-dlp": "向 yt-dlp 傳送按網域範圍劃分的瀏覽器 Cookie",
   "ENGINE & TOOLS": "引擎與工具",
   "EXTENSION UPDATE": "擴充功能更新",
-  "Checking...": "檢測中...",
-  "Not detected": "未檢測到",
-  "Binary not found in PATH or config": "在 PATH 或配置中未找到可執行檔案",
+  "Checking...": "檢查中...",
+  "Not detected": "未偵測到",
+  "Binary not found in PATH or config": "在 PATH 或設定中未找到可執行檔",
   "Check & Update Tools": "檢查並更新工具",
   "Could not check tool versions.": "無法檢查工具版本。",
-  "Tool check failed: {msg}": "工具檢測失敗：{msg}",
+  "Tool check failed: {msg}": "工具檢查失敗：{msg}",
   "Checking & Updating...": "正在檢查並更新...",
   "Checking for yt-dlp, FFmpeg & Deno updates...": "正在檢查 yt-dlp、FFmpeg 和 Deno 的更新...",
   "All tools are up to date": "所有工具均為最新版本",
@@ -396,10 +415,10 @@ const ZH_TW_DICT = Object.freeze({
   "Install error: {msg}": "安裝出錯：{msg}",
   "Unknown error": "未知錯誤",
   "Latest release missing tag_name.": "最新發行版缺少 tag_name。",
-  "GitHub API HTTP {status}": "GitHub API 返回 HTTP {status}",
-  "GitHub API unreachable": "無法訪問 GitHub API",
-  "fallback HTTP {status}": "回退請求 HTTP {status}",
-  "Fallback HTTP {status}": "回退請求 HTTP {status}",
+  "GitHub API HTTP {status}": "GitHub API 傳回 HTTP {status}",
+  "GitHub API unreachable": "無法存取 GitHub API",
+  "fallback HTTP {status}": "備援請求 HTTP {status}",
+  "Fallback HTTP {status}": "備援請求 HTTP {status}",
   "Remote manifest.json missing version.": "遠端 manifest.json 缺少版本號。",
   "Quality": "畫質",
   "Auto-Best (Up to 4K MP4)": "自動最佳（最高 4K MP4）",
@@ -408,15 +427,15 @@ const ZH_TW_DICT = Object.freeze({
   "{h}p QHD (MP4)": "{h}p QHD（MP4）",
   "1080p HD (MP4)": "1080p 高畫質（MP4）",
   "720p HD (MP4)": "720p 高畫質（MP4）",
-  "720p Compact (MP4)": "720p 緊湊（MP4）",
+  "720p Compact (MP4)": "720p 精簡（MP4）",
   "{h}p (MP4)": "{h}p（MP4）",
   "Syncing available qualities...": "正在同步可用畫質...",
-  "Sync exact available site resolutions via yt-dlp": "透過 yt-dlp 同步站點實際可用的解析度",
+  "Sync exact available site resolutions via yt-dlp": "透過 yt-dlp 同步網站實際可用的解析度",
   "SETUP REQUIRED": "需要設定",
   "Companion App Required": "需要安裝配套程式",
   "MyDvid runs 100% locally on your PC and needs the lightweight Windows companion host.": "MyDvid 100% 在本機執行，需要安裝輕量的 Windows 配套宿主程式。",
-  "Download & extract the MyDvid Companion package.": "下載並解壓 MyDvid 配套程式包。",
-  "Double-click setup.bat to install dependencies (yt-dlp, FFmpeg, Python) and register the host.": "雙擊 setup.bat 安裝依賴（yt-dlp、FFmpeg、Python）並註冊宿主程式。",
+  "Download & extract the MyDvid Companion package.": "下載並解壓縮 MyDvid 配套程式包。",
+  "Double-click setup.bat to install dependencies (yt-dlp, FFmpeg, Python) and register the host.": "按兩下 setup.bat 安裝相依套件（yt-dlp、FFmpeg、Python）並註冊宿主程式。",
   "Click Retry Connection below.": "點選下方「重試連線」。",
   "Download Companion App": "下載配套程式",
   "Retry Connection": "重試連線",
@@ -428,15 +447,15 @@ const ZH_TW_DICT = Object.freeze({
   "6T/vid": "6 執行緒/影片",
   "Auto-scaled fragment threads per video": "每個影片自動調整的分片執行緒數",
   "ACTIVE DOWNLOADS": "進行中的下載",
-  "OPTION 1 · DETECTED STREAMS": "選項 1 · 檢測到的流",
+  "OPTION 1 · DETECTED STREAMS": "選項 1 · 偵測到的串流",
   "PAGE EXTRACTOR": "頁面提取",
   "OPTION 2 · PAGE EXTRACTOR": "選項 2 · 頁面提取",
-  "Loading active tab...": "正在讀取當前標籤頁...",
+  "Loading active tab...": "正在讀取目前分頁...",
   "Download Page Video": "下載頁面影片",
   "Download Video (Extractor)": "下載影片（提取器）",
-  "Download Disabled (Store Edition)": "下載已禁用（商店版）",
+  "Download Disabled (Store Edition)": "下載已停用（商店版）",
   "Internal Browser Page": "瀏覽器內部頁面",
-  "Open an HTTP/HTTPS video page or course lecture to capture streams.": "請開啟 HTTP/HTTPS 影片頁面或課程講座頁面以捕獲流。",
+  "Open an HTTP/HTTPS video page or course lecture to capture streams.": "請開啟 HTTP/HTTPS 影片頁面或課程講座頁面以擷取串流。",
   "just now": "剛剛",
   "{sec}s ago": "{sec} 秒前",
   "{min}m ago": "{min} 分鐘前",
@@ -449,7 +468,7 @@ const ZH_TW_DICT = Object.freeze({
   "Native host not registered": "原生宿主未註冊",
   "Companion App offline — run setup.bat (ID: {extId})": "配套程式離線 —— 請執行 setup.bat（擴充功能 ID：{extId}）",
   "Still not connected: {reason} (Ext ID: {extId})": "仍未連線：{reason}（擴充功能 ID：{extId}）",
-  "Companion App check failed": "配套程式檢測失敗",
+  "Companion App check failed": "配套程式檢查失敗",
   "Connection check failed: {msg}": "連線檢查失敗：{msg}",
   "Opened folder: {path}": "已開啟資料夾：{path}",
   "Could not open folder: {msg}": "無法開啟資料夾：{msg}",
@@ -459,14 +478,14 @@ const ZH_TW_DICT = Object.freeze({
   "Download folder updated: {path}": "下載資料夾已更新：{path}",
   "Folder selection cancelled.": "已取消資料夾選擇。",
   "Folder picker error: {msg}": "資料夾選擇出錯：{msg}",
-  "Reset ✓": "已重置 ✓",
+  "Reset ✓": "已重設 ✓",
   "Settings reset to defaults": "設定已恢復預設值",
-  "Local settings reset; host reset failed: {msg}": "本地設定已重置；宿主重置失敗：{msg}",
-  "Reset error: {msg}": "重置出錯：{msg}",
+  "Local settings reset; host reset failed: {msg}": "本機設定已重設；宿主重設失敗：{msg}",
+  "Reset error: {msg}": "重設出錯：{msg}",
   "Probing available video resolutions via yt-dlp...": "正在透過 yt-dlp 探測可用影片解析度...",
   "Synced {count} resolutions: {list}": "已同步 {count} 個解析度：{list}",
   "Synced {count} resolution: {list}": "已同步 {count} 個解析度：{list}",
-  "No distinct video height tiers reported by extractor; keeping standard presets.": "提取器未返回明確的解析度檔位，保留標準預設。",
+  "No distinct video height tiers reported by extractor; keeping standard presets.": "提取器未傳回明確的解析度檔位，保留標準預設。",
   "Resolution probe failed: {msg}": "解析度探測失敗：{msg}",
   "Probe error: {msg}": "探測出錯：{msg}",
   "Starting...": "正在開始...",
@@ -484,7 +503,7 @@ const ZH_TW_DICT = Object.freeze({
   "Cancel download": "取消下載",
   "Resume failed: {msg}": "繼續下載失敗：{msg}",
   "Could not resume job.": "無法繼續該任務。",
-  "Click to reveal file in Explorer": "點選在資源管理器中顯示檔案",
+  "Click to reveal file in Explorer": "點選在檔案總管中顯示檔案",
   "Remove & delete partial files": "移除並刪除部分檔案",
   "Dismiss": "關閉",
   "ETA {eta}": "剩餘 {eta}",
@@ -501,25 +520,25 @@ const ZH_TW_DICT = Object.freeze({
   "Launch failed: {msg} (Ext ID: {extId})": "啟動失敗：{msg}（擴充功能 ID：{extId}）",
   "Unexpected error: {msg}": "發生意外錯誤：{msg}",
   "Initialization error: {msg}": "初始化出錯：{msg}",
-  "MASTER": "主播放列表",
-  "Master Playlist — multi-quality stream (uses selected Quality dropdown)": "主播放列表 —— 多畫質流（使用所選畫質）",
+  "MASTER": "主播放清單",
+  "Master Playlist — multi-quality stream (uses selected Quality dropdown)": "主播放清單 —— 多畫質串流（使用所選畫質）",
   "{protocol} AUDIO": "{protocol} 音訊",
-  "Audio-only rendition sub-playlist": "僅音訊子播放列表",
+  "Audio-only rendition sub-playlist": "僅音訊子播放清單",
   "{protocol} VARIANT": "{protocol} 變體",
-  "Single-resolution variant stream (locks to this stream's detected resolution)": "單一解析度變體流（鎖定為此流檢測到的解析度）",
-  "{protocol} STREAM": "{protocol} 流",
-  "Captured stream playlist": "捕獲的流播放列表",
+  "Single-resolution variant stream (locks to this stream's detected resolution)": "單一解析度變體串流（鎖定為此串流偵測到的解析度）",
+  "{protocol} STREAM": "{protocol} 串流",
+  "Captured stream playlist": "擷取的串流播放清單",
   "Up to {h}p": "最高 {h}p",
   "{h}P": "{h}P",
   "Available in manifest: {list}": "清單中可用解析度：{list}",
   "Download": "下載",
   "RECOMMENDED": "推薦",
-  "Detected visible post link: {path}": "檢測到可見的帖子連結：{path}",
-  "You are on a main feed URL. Open a specific post/reel/video permalink first so yt-dlp knows which video to grab.": "當前位於主資訊流頁面。請先開啟具體的帖子 / Reels / 影片連結，以便 yt-dlp 識別要下載的影片。",
-  "YouTube downloads are disabled in the Store Edition": "商店版已禁用 YouTube 下載",
+  "Detected visible post link: {path}": "偵測到可見的貼文連結：{path}",
+  "You are on a main feed URL. Open a specific post/reel/video permalink first so yt-dlp knows which video to grab.": "目前位於主動態牆頁面。請先開啟具體的貼文 / Reels / 影片連結，以便 yt-dlp 識別要下載的影片。",
+  "YouTube downloads are disabled in the Store Edition": "商店版已停用 YouTube 下載",
   "MyDvid Local Downloader": "MyDvid 本機下載器",
-  "LOCAL": "本地",
-  "Rate limited by server (HTTP 429/403): Too many simultaneous requests from your IP. Lower Max Concurrent downloads or Download Threads in Settings and wait 1–2 minutes before retrying.": "已被伺服器限流（HTTP 429/403）：來自當前 IP 的併發請求過多。請在設定中降低「最大同時下載數」或「下載執行緒數」，並等待 1–2 分鐘後重試。",
+  "LOCAL": "本機",
+  "Rate limited by server (HTTP 429/403): Too many simultaneous requests from your IP. Lower Max Concurrent downloads or Download Threads in Settings and wait 1–2 minutes before retrying.": "已被伺服器限流（HTTP 429/403）：來自目前 IP 的同時請求過多。請在設定中降低「最大同時下載數」或「下載執行緒數」，並等待 1–2 分鐘後重試。",
   "Download failed or was interrupted.": "下載失敗或已中斷。",
   "Download Failed": "下載失敗",
   "Download Complete": "下載完成",
@@ -532,23 +551,23 @@ const ZH_TW_DICT = Object.freeze({
   "Video download": "影片下載",
   "Download was cancelled.": "下載已取消。",
   "Cannot update while downloads are active, paused, or queued. Wait for them to finish or cancel them first.": "有下載正在進行、已暫停或排隊中，無法更新。請等待其完成或先取消後再試。",
-  "Empty response from Native Host.": "原生宿主返回空響應。",
-  "Native polling port closed.": "原生輪詢埠已關閉。",
-  "Native polling port disconnected.": "原生輪詢埠已斷開。",
-  "Native polling port timed out.": "原生輪詢埠超時。",
+  "Empty response from Native Host.": "原生宿主傳回空回應。",
+  "Native polling port closed.": "原生輪詢連接埠已關閉。",
+  "Native polling port disconnected.": "原生輪詢連接埠已中斷連線。",
+  "Native polling port timed out.": "原生輪詢連接埠逾時。",
   "Invalid job_id.": "無效的任務 ID。",
   "Saved job specification not found; cannot resume.": "未找到已儲存的任務資訊，無法繼續。",
   "Invalid saved job specification.": "已儲存的任務資訊無效。",
-  "yt-dlp executable not found.": "未找到 yt-dlp 可執行檔案。",
-  "Resolution probe timed out after 25s.": "解析度探測超時（25 秒）。",
+  "yt-dlp executable not found.": "未找到 yt-dlp 可執行檔。",
+  "Resolution probe timed out after 25s.": "解析度探測逾時（25 秒）。",
   "open_folder is supported on Windows only.": "僅 Windows 支援開啟資料夾。",
   "Cannot update tools while a download is in progress.": "有下載正在進行，無法更新工具。",
   "Cannot update extension while a download is in progress.": "有下載正在進行，無法更新擴充功能。",
-  "Invalid update archive structure": "更新壓縮包結構無效",
-  "Invalid update archive URL path.": "更新壓縮包地址路徑無效。",
-  "Download process terminated unexpectedly.": "下載程序意外終止。",
+  "Invalid update archive structure": "更新壓縮檔結構無效",
+  "Invalid update archive URL path.": "更新壓縮檔網址路徑無效。",
+  "Download process terminated unexpectedly.": "下載處理程序意外終止。",
   "Cancelled by user": "使用者已取消",
-  "Failed to launch silent runner.py background process.": "啟動後臺 runner.py 程序失敗。",
+  "Failed to launch silent runner.py background process.": "啟動背景 runner.py 處理程序失敗。",
   "Missing directory path.": "缺少目錄路徑。",
   "Directory path is empty after sanitization.": "目錄路徑清理後為空。",
   "Directory path exceeds maximum length.": "目錄路徑超過最大長度。",
@@ -559,15 +578,33 @@ const ZH_TW_DICT = Object.freeze({
   "Copy link": "複製連結",
   "Copied!": "已複製！",
   "Copy failed": "複製失敗",
-  "Stream URL": "流連結",
+  "Stream URL": "串流連結",
   "Language": "語言",
-  "Auto (System)": "跟隨系統",
+  "Auto (System)": "跟隨系統"
 });
 
-const ZH_TW_HTML = Object.freeze({
-  onboardingStep1: "下載並解壓 <strong>MyDvid 配套程式包</strong>。",
-  onboardingStep2: "雙擊 <code>setup.bat</code> 安裝依賴（<code>yt-dlp</code>、<code>FFmpeg</code>、<code>Python</code>）並註冊宿主程式。",
-  onboardingStep3: "點選下方<strong>「重試連線」</strong>。",
+const ZH_TW_RICH = Object.freeze({
+  onboardingStep1: Object.freeze([
+    "下載並解壓縮 ",
+    Object.freeze({ tag: "strong", text: "MyDvid 配套程式包" }),
+    "。"
+  ]),
+  onboardingStep2: Object.freeze([
+    "按兩下 ",
+    Object.freeze({ tag: "code", text: "setup.bat" }),
+    " 安裝相依套件（",
+    Object.freeze({ tag: "code", text: "yt-dlp" }),
+    "、",
+    Object.freeze({ tag: "code", text: "FFmpeg" }),
+    "、",
+    Object.freeze({ tag: "code", text: "Python" }),
+    "）並註冊宿主程式。"
+  ]),
+  onboardingStep3: Object.freeze([
+    "點選下方",
+    Object.freeze({ tag: "strong", text: "「重試連線」" }),
+    "。"
+  ])
 });
 
 const ZH_TW_ERROR_PREFIXES = Object.freeze([
@@ -575,15 +612,15 @@ const ZH_TW_ERROR_PREFIXES = Object.freeze([
   [/^Selected path is not an existing directory:\s*/i, "所選路徑不是有效目錄："],
   [/^Download directory does not exist:\s*/i, "下載目錄不存在："],
   [/^Missing required binaries in PATH:\s*/i, "PATH 中缺少必需的元件："],
-  [/^Update URL must belong to\s*/i, "更新地址必須屬於 "],
+  [/^Update URL must belong to\s*/i, "更新網址必須屬於 "],
   [/^Failed to update cancelled job status:\s*/i, "更新已取消任務狀態失敗："],
   [/^Failed to read saved job specification:\s*/i, "讀取已儲存任務資訊失敗："],
   [/^Unknown action:\s*/i, "未知操作："],
-  [/^Unsupported or malformed URL scheme:\s*/i, "不支援或格式錯誤的 URL 協議："],
+  [/^Unsupported or malformed URL scheme:\s*/i, "不支援或格式錯誤的 URL 通訊協定："],
   [/^Out-of-range threads value\s*/i, "執行緒數超出範圍："],
   [/^Invalid threads value\s*/i, "無效的執行緒數："],
   [/^GitHub API HTTP\s*/i, "GitHub API HTTP "],
-  [/^Unknown error:\s*/i, "未知錯誤："],
+  [/^Unknown error:\s*/i, "未知錯誤："]
 ]);
 
 /**
@@ -610,6 +647,39 @@ export function setLanguagePreference(value) {
 }
 
 /**
+ * Resolves a BCP 47 UI language tag to "zh-CN", "zh-TW", or null (English)
+ * using standard Intl.Locale parsing and maximize() for missing script subtags.
+ * Explicit script subtags (Hans / Hant) always take precedence over region.
+ */
+export function resolveChineseLocaleTag(rawTag) {
+  if (typeof rawTag !== "string") return null;
+  const normalized = rawTag.trim().replace(/_/g, "-");
+  if (!normalized) return null;
+
+  if (typeof Intl !== "undefined" && typeof Intl.Locale === "function") {
+    try {
+      const parsed = new Intl.Locale(normalized);
+      if (parsed.language !== "zh") return null;
+      const script = parsed.script || parsed.maximize().script;
+      if (script === "Hant") return "zh-TW";
+      if (script === "Hans") return "zh-CN";
+      const region = (parsed.region || "").toUpperCase();
+      return region === "TW" || region === "HK" || region === "MO" ? "zh-TW" : "zh-CN";
+    } catch {
+      return null;
+    }
+  }
+
+  const parts = normalized.toLowerCase().split("-");
+  if (parts[0] !== "zh") return null;
+  const subtags = parts.slice(1);
+  if (subtags.includes("hans")) return "zh-CN";
+  if (subtags.includes("hant")) return "zh-TW";
+  if (subtags.some((s) => s === "tw" || s === "hk" || s === "mo")) return "zh-TW";
+  return "zh-CN";
+}
+
+/**
  * Resolves the active Chinese variant ("zh-CN" or "zh-TW") for auto mode,
  * or null when the effective UI language is English.
  */
@@ -617,11 +687,7 @@ export function getActiveChineseLocale() {
   if (languageOverride === "zh") return "zh-CN";
   if (languageOverride === "zh-TW") return "zh-TW";
   if (languageOverride === "en") return null;
-  const ui = detectUILanguage();
-  if (!/^zh(?:[-_]|$)/i.test(ui)) return null;
-  // Traditional Chinese script hint (region or Hant script subtag)
-  if (/(?:[-_](?:tw|hk|mo|hant)\b|hant)/i.test(ui)) return "zh-TW";
-  return "zh-CN";
+  return resolveChineseLocaleTag(detectUILanguage());
 }
 
 export async function loadLanguagePreference() {
@@ -726,6 +792,26 @@ function translateText(raw, dict) {
 }
 
 const TRANSLATABLE_ATTRS = ["title", "aria-label", "data-tooltip", "placeholder", "alt"];
+const ALLOWED_RICH_TAGS = Object.freeze(new Set(["strong", "code"]));
+
+/**
+ * Renders frozen rich-text token segments into `el` using safe DOM nodes
+ * (createTextNode / createElement + textContent) with zero innerHTML usage.
+ */
+function renderRichSegments(el, segments) {
+  const doc = el.ownerDocument || document;
+  const frag = doc.createDocumentFragment();
+  for (const seg of segments) {
+    if (typeof seg === "string") {
+      frag.appendChild(doc.createTextNode(seg));
+    } else if (seg && ALLOWED_RICH_TAGS.has(seg.tag)) {
+      const node = doc.createElement(seg.tag);
+      node.textContent = seg.text;
+      frag.appendChild(node);
+    }
+  }
+  el.replaceChildren(frag);
+}
 
 /**
  * Applies dictionary translations to static DOM text nodes and accessibility /
@@ -735,7 +821,7 @@ export function applyI18n(root = document) {
   const locale = getActiveChineseLocale();
   if (!locale) return;
   const dict = locale === "zh-TW" ? ZH_TW_DICT : ZH_DICT;
-  const htmlDict = locale === "zh-TW" ? ZH_TW_HTML : ZH_HTML;
+  const richDict = locale === "zh-TW" ? ZH_TW_RICH : ZH_RICH;
   if (root && root.documentElement) {
     root.documentElement.lang = locale;
   }
@@ -744,7 +830,7 @@ export function applyI18n(root = document) {
   const richNodes = root.querySelectorAll ? root.querySelectorAll("[data-i18n-html]") : [];
   for (const el of richNodes) {
     const key = el.getAttribute("data-i18n-html");
-    if (key && htmlDict[key]) el.innerHTML = htmlDict[key];
+    if (key && richDict[key]) renderRichSegments(el, richDict[key]);
   }
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {

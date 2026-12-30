@@ -58,9 +58,42 @@ def is_chinese_system_locale() -> bool:
     if os.name == "nt":
         try:
             import ctypes
-            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-            if (lang_id & 0x03FF) == 0x04:
-                return True
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # Prefer modern Windows MUI API GetUserPreferredUILanguages (BCP 47 tags)
+            MUI_LANGUAGE_NAME = 0x8
+            ERROR_INSUFFICIENT_BUFFER = 122
+            num_langs = ctypes.c_uint32(0)
+            buf_len = ctypes.c_uint32(0)
+            fn = kernel32.GetUserPreferredUILanguages
+            fn.argtypes = [
+                ctypes.c_uint32,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+            ]
+            fn.restype = ctypes.c_int
+            ok = fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), None, ctypes.byref(buf_len))
+            if (ok or ctypes.get_last_error() == ERROR_INSUFFICIENT_BUFFER) and buf_len.value > 0:
+                for _ in range(2):
+                    buf = ctypes.create_unicode_buffer(buf_len.value)
+                    if fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), ctypes.byref(buf), ctypes.byref(buf_len)):
+                        langs = [item for item in buf[:buf_len.value].split("\x00") if item]
+                        if langs:
+                            return langs[0].lower().startswith("zh")
+                        break
+                    if ctypes.get_last_error() != ERROR_INSUFFICIENT_BUFFER or buf_len.value == 0:
+                        break
+        except Exception:
+            pass
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_default = kernel32.GetUserDefaultUILanguage
+            get_default.argtypes = []
+            get_default.restype = ctypes.c_uint16
+            lang_id = int(get_default())
+            if lang_id:
+                return (lang_id & 0x03FF) == 0x04
         except Exception:
             pass
     try:

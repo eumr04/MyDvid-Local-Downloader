@@ -1603,7 +1603,7 @@ async function processPolledJobs(jobs) {
     if (!job || typeof job !== "object") return job;
     const status = String(job.status || "").toLowerCase();
     if (status === "failed" && job.error && RATE_LIMIT_ERROR_RE.test(String(job.error))) {
-      return { ...job, error: RATE_LIMIT_FRIENDLY_MESSAGE };
+      return { ...job, error: getRateLimitFriendlyMessage() };
     }
     return job;
   });
