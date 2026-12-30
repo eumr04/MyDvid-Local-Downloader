@@ -277,6 +277,21 @@ const ZH_DICT = Object.freeze({
   "Directory path exceeds maximum length.": "目录路径超过最大长度。",
   "Missing target URL.": "缺少目标 URL。",
   "URL exceeds maximum allowed length (8192 chars).": "URL 超过最大允许长度（8192 字符）。",
+  "Incomplete 4-byte Native Messaging length header.": "原生消息长度头不完整（不足 4 字节）。",
+  "Truncated Native Messaging JSON payload.": "原生消息 JSON 负载被截断。",
+  "Expected JSON object payload.": "原生消息负载应为 JSON 对象。",
+  "Rejected directory path starting with '-'.": "拒绝以 '-' 开头的目录路径。",
+  "Directory path must include a valid Windows drive or UNC root.": "目录路径必须包含有效的 Windows 盘符或 UNC 根路径。",
+  "Download folder cannot be set inside MyDvidExt internal staging/cache directories.": "下载文件夹不能设置在 MyDvidExt 内部暂存/缓存目录中。",
+  "Rejected URL starting with '-' (CLI option injection guard).": "拒绝以 '-' 开头的 URL（防止命令行参数注入）。",
+  "Download cancelled (terminal window closed).": "下载已取消（终端窗口已关闭）。",
+  "Download interrupted by user.": "下载被用户中断。",
+  "Paused — waiting for internet connection...": "已暂停 —— 等待网络连接...",
+  "Job specification not found (already executed or expired).": "未找到任务信息（已执行或已过期）。",
+  "yt-dlp finished without producing a media file.": "yt-dlp 已结束但未生成媒体文件。",
+  "Download cancelled by user (Ctrl+C).": "用户已取消下载（Ctrl+C）。",
+  "Unexpected error in runner.py": "runner.py 发生意外错误",
+  "Download cancelled or interrupted.": "下载已取消或中断。",
 
   // -------------------------------------------------------------------------
   // Detected streams — expandable URL panel & copy button
@@ -338,7 +353,16 @@ const ZH_ERROR_PREFIXES = Object.freeze([
   [/^Out-of-range threads value\s*/i, "线程数超出范围："],
   [/^Invalid threads value\s*/i, "无效的线程数："],
   [/^GitHub API HTTP\s*/i, "GitHub API HTTP "],
-  [/^Unknown error:\s*/i, "未知错误："]
+  [/^Unknown error:\s*/i, "未知错误："],
+  [/^Invalid Native Messaging payload size:\s*(\d+)\s*bytes\.$/i, "无效的原生消息负载大小：$1 字节。"],
+  [/^Unexpanded environment variable in directory path:\s*/i, "目录路径中存在未展开的环境变量："],
+  [/^Directory path contains invalid character in segment\s+(.+)\.$/i, "目录路径段 $1 包含非法字符。"],
+  [/^Directory path uses reserved Windows device name\s+(.+)\.$/i, "目录路径使用了 Windows 保留设备名 $1。"],
+  [/^Unsafe archive entry:\s*/i, "不安全的压缩包条目："],
+  [/^Path traversal in archive entry:\s*/i, "压缩包条目存在路径穿越："],
+  [/^Download exited with code\s+(\d+)\.$/i, "下载退出，代码 $1。"],
+  [/^Updated\s+/i, "已更新 "],
+  [/^Check complete \((.+) not detected\)$/i, "检查完成（未检测到 $1）"]
 ]);
 
 const ZH_TW_DICT = Object.freeze({
@@ -573,6 +597,21 @@ const ZH_TW_DICT = Object.freeze({
   "Directory path exceeds maximum length.": "目錄路徑超過最大長度。",
   "Missing target URL.": "缺少目標 URL。",
   "URL exceeds maximum allowed length (8192 chars).": "URL 超過最大允許長度（8192 字元）。",
+  "Incomplete 4-byte Native Messaging length header.": "原生訊息長度標頭不完整（不足 4 位元組）。",
+  "Truncated Native Messaging JSON payload.": "原生訊息 JSON 負載遭到截斷。",
+  "Expected JSON object payload.": "原生訊息負載應為 JSON 物件。",
+  "Rejected directory path starting with '-'.": "已拒絕以 '-' 開頭的目錄路徑。",
+  "Directory path must include a valid Windows drive or UNC root.": "目錄路徑必須包含有效的 Windows 磁碟機代號或 UNC 根路徑。",
+  "Download folder cannot be set inside MyDvidExt internal staging/cache directories.": "下載資料夾不可設定在 MyDvidExt 內部暫存/快取目錄中。",
+  "Rejected URL starting with '-' (CLI option injection guard).": "已拒絕以 '-' 開頭的 URL（命令列引數注入防護）。",
+  "Download cancelled (terminal window closed).": "下載已取消（終端機視窗已關閉）。",
+  "Download interrupted by user.": "下載已由使用者中斷。",
+  "Paused — waiting for internet connection...": "已暫停 —— 等待網路連線...",
+  "Job specification not found (already executed or expired).": "未找到任務資訊（已執行或已過期）。",
+  "yt-dlp finished without producing a media file.": "yt-dlp 已結束但未產生媒體檔案。",
+  "Download cancelled by user (Ctrl+C).": "使用者已取消下載（Ctrl+C）。",
+  "Unexpected error in runner.py": "runner.py 發生意外錯誤",
+  "Download cancelled or interrupted.": "下載已取消或中斷。",
   "Expand link": "展開連結",
   "Collapse link": "摺疊連結",
   "Copy link": "複製連結",
@@ -620,7 +659,16 @@ const ZH_TW_ERROR_PREFIXES = Object.freeze([
   [/^Out-of-range threads value\s*/i, "執行緒數超出範圍："],
   [/^Invalid threads value\s*/i, "無效的執行緒數："],
   [/^GitHub API HTTP\s*/i, "GitHub API HTTP "],
-  [/^Unknown error:\s*/i, "未知錯誤："]
+  [/^Unknown error:\s*/i, "未知錯誤："],
+  [/^Invalid Native Messaging payload size:\s*(\d+)\s*bytes\.$/i, "無效的原生訊息負載大小：$1 位元組。"],
+  [/^Unexpanded environment variable in directory path:\s*/i, "目錄路徑中存在未展開的環境變數："],
+  [/^Directory path contains invalid character in segment\s+(.+)\.$/i, "目錄路徑區段 $1 包含無效字元。"],
+  [/^Directory path uses reserved Windows device name\s+(.+)\.$/i, "目錄路徑使用了 Windows 保留裝置名稱 $1。"],
+  [/^Unsafe archive entry:\s*/i, "不安全的壓縮檔項目："],
+  [/^Path traversal in archive entry:\s*/i, "壓縮檔項目存在路徑穿越："],
+  [/^Download exited with code\s+(\d+)\.$/i, "下載失敗，退出代碼 $1。"],
+  [/^Updated\s+/i, "已更新 "],
+  [/^Check complete \((.+) not detected\)$/i, "檢查完成（未偵測到 $1）"]
 ]);
 
 /**

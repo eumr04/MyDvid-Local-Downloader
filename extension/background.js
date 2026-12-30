@@ -1,5 +1,5 @@
 import { IS_CWS_BUILD, CWS_YOUTUBE_POLICY_NOTICE, isYouTubeDomainUrl } from "./config.js";
-import { t, loadLanguagePreference, setLanguagePreference, LANGUAGE_PREF_KEY } from "./i18n.js";
+import { t, getActiveChineseLocale, loadLanguagePreference, setLanguagePreference, LANGUAGE_PREF_KEY } from "./i18n.js";
 
 // Keep the language-load promise so MV3 Service Worker wake-ups can await the
 // persisted preference before building localized notifications/responses.
@@ -2273,7 +2273,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       await langReady;
       try {
-        const result = await sendToNativeHost({ action: "pick_folder" });
+        const result = await sendToNativeHost({
+          action: "pick_folder",
+          ui_lang: getActiveChineseLocale() || "en"
+        });
         safeSendResponse(sendResponse, { ...result, extensionId: chrome.runtime.id });
       } catch (err) {
         safeSendResponse(sendResponse, {

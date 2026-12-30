@@ -694,9 +694,9 @@ def _on_console_ctrl_event(ctrl_type: int) -> bool:
         _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
         reason = (
-            L("下载已取消（终端窗口已关闭）。", "Download cancelled (terminal window closed).")
+            "Download cancelled (terminal window closed)."
             if int(ctrl_type) == CTRL_CLOSE_EVENT
-            else L("下载被用户中断。", "Download interrupted by user.")
+            else "Download interrupted by user."
         )
         write_job_status("failed", error=reason)
         terminate_active_child()
@@ -890,7 +890,7 @@ NETWORK_ERROR_RE = re.compile(
     r"No\s+route\s+to\s+host|timed\s+out)",
     re.IGNORECASE,
 )
-PAUSED_OFFLINE_MESSAGE = L("已暂停 —— 等待网络连接...", "Paused \u2014 waiting for internet connection...")
+PAUSED_OFFLINE_MESSAGE = "Paused \u2014 waiting for internet connection..."
 
 
 def is_network_disconnect_error(output_text: str) -> bool:
@@ -1935,7 +1935,7 @@ def main() -> int:
 
     try:
         if not os.path.isfile(job_json_path):
-            failure_reason = L("未找到任务信息（已执行或已过期）。", "Job specification not found (already executed or expired).")
+            failure_reason = "Job specification not found (already executed or expired)."
             write_job_status("failed", error=failure_reason, speed="", eta="")
             print(f"{C_RED}{L('[MyDvid 错误]', '[MyDvid Error]')}{C_RESET} {failure_reason}")
             if sys.stdin and sys.stdin.isatty():
@@ -2073,7 +2073,7 @@ def main() -> int:
                     else:
                         exit_code = 1
                         _PRESERVE_JOB_FOR_RESUME = True
-                        failure_reason = L("yt-dlp 已结束但未生成媒体文件。", "yt-dlp finished without producing a media file.")
+                        failure_reason = "yt-dlp finished without producing a media file."
                         write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
             elif not check_cancelled_on_disk():
                 _PRESERVE_JOB_FOR_RESUME = True
@@ -2102,14 +2102,14 @@ def main() -> int:
     except KeyboardInterrupt:
         _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
-        failure_reason = L("用户已取消下载（Ctrl+C）。", "Download cancelled by user (Ctrl+C).")
+        failure_reason = "Download cancelled by user (Ctrl+C)."
         write_job_status("failed", error=failure_reason, speed="", eta="")
         print(f"\n\n{C_YELLOW}[MyDvid]{C_RESET} {failure_reason}")
         exit_code = 130
     except Exception as exc:
         if not _ABORT_EVENT.is_set() and not check_cancelled_on_disk():
             _PRESERVE_JOB_FOR_RESUME = True
-        failure_reason = str(exc).strip() or L("runner.py 发生意外错误", "Unexpected error in runner.py")
+        failure_reason = str(exc).strip() or "Unexpected error in runner.py"
         write_job_status("failed", error=failure_reason, speed="", eta="")
         print(f"\n{C_RED}{L('[MyDvid 致命错误]', '[MyDvid Fatal Error]')}{C_RESET} {exc}")
         exit_code = 1
@@ -2120,9 +2120,9 @@ def main() -> int:
             else:
                 _PRESERVE_JOB_FOR_RESUME = True
             fallback_err = (
-                L("下载已取消或中断。", "Download cancelled or interrupted.")
+                "Download cancelled or interrupted."
                 if _ABORT_EVENT.is_set()
-                else (failure_reason or L(f"下载退出，代码 {exit_code}。", f"Download exited with code {exit_code}."))
+                else (failure_reason or f"Download exited with code {exit_code}.")
             )
             write_job_status("failed", error=fallback_err, speed="", eta="")
         # Ensure active child is terminated; cleanup_ephemeral_dirs() preserves staging/jobs when _PRESERVE_JOB_FOR_RESUME is True
