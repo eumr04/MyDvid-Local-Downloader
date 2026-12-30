@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "MyDvid Local Downloader",
+    "description": "Extension name shown in browser extension management and toolbar."
+  },
+  "extShortName": {
+    "message": "MyDvid Local Downloader",
+    "description": "Toolbar button tooltip."
+  },
+  "extDescription": {
+    "message": "100% local, zero-telemetry HLS/DASH and platform video downloader powered by yt-dlp & FFmpeg.",
+    "description": "Extension description shown in browser extension management."
+  }
+}

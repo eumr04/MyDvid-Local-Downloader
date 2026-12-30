@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "MyDvid 本地下载器",
+    "description": "扩展名称，显示在浏览器扩展管理页与工具栏中。"
+  },
+  "extShortName": {
+    "message": "MyDvid 本地下载器",
+    "description": "工具栏按钮提示文字。"
+  },
+  "extDescription": {
+    "message": "由 yt-dlp 与 FFmpeg 驱动的 100% 本地、零遥测 HLS/DASH 与平台视频下载器。",
+    "description": "扩展描述，显示在浏览器扩展管理页中。"
+  }
+}

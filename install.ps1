@@ -26,6 +26,25 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# ---------------------------------------------------------------------------
+# Localization: follow Windows UI language automatically.
+# Chinese UI -> localized Chinese messages; any other UI -> original English.
+# ---------------------------------------------------------------------------
+$IsZhLocale = $false
+try {
+    $IsZhLocale = ((Get-UICulture).Name -match '^zh')
+} catch {}
+function L([string]$zh, [string]$en) {
+    if ($IsZhLocale) { return $zh }
+    return $en
+}
+
+# Localized console window title (setup.bat stays pure ASCII).
+try {
+    $Host.UI.RawUI.WindowTitle = L "MyDvid 配套程序 - 一键安装" "MyDvid Companion App - One-Click Setup"
+} catch {}
+
 $HostName = "com.mydvid.host"
 $FixedExtensionId = "ngdlfplnglbaaeapjkoapondmjojamie"
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -144,12 +163,12 @@ function Install-WithWinget {
         [Parameter(Mandatory = $true)][string]$DisplayName,
         [Parameter(Mandatory = $true)][string]$WingetExe
     )
-    Write-Host "  [AUTO] Installing $DisplayName via WinGet ($PackageId)..." -ForegroundColor Cyan
+    Write-Host (L "  [自动] 正在通过 WinGet 安装 $DisplayName（$PackageId）..." "  [AUTO] Installing $DisplayName via WinGet ($PackageId)...") -ForegroundColor Cyan
     & $WingetExe install --id $PackageId -e --accept-package-agreements --accept-source-agreements
     $code = $LASTEXITCODE
     Refresh-SessionPath
     if ($code -ne 0) {
-        Write-Host "  [WARN] WinGet exited with code $code for $PackageId (checking if binary is now available)..." -ForegroundColor Yellow
+        Write-Host (L "  [警告] WinGet 安装 $PackageId 返回代码 $code（正在检查程序是否已可用）..." "  [WARN] WinGet exited with code $code for $PackageId (checking if binary is now available)...") -ForegroundColor Yellow
     }
 }
 
@@ -211,7 +230,7 @@ function Add-UserPathAndBroadcast {
             $newSegments = @($segments + $normalizedTarget)
             $newPathValue = ($newSegments -join ";")
             $envKey.SetValue("Path", $newPathValue, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-            Write-Host "  [OK] Added $normalizedTarget to User Path in Windows Registry" -ForegroundColor Green
+            Write-Host (L "  [完成] 已将 $normalizedTarget 添加到 Windows 注册表的用户 Path" "  [OK] Added $normalizedTarget to User Path in Windows Registry") -ForegroundColor Green
         }
     }
     finally {
@@ -237,7 +256,7 @@ public static extern System.IntPtr SendMessageTimeout(
         [void][MyDvid.Win32Env]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 0x0002, 5000, [ref]$result)
     }
     catch {
-        Write-Host "  [WARN] Could not broadcast WM_SETTINGCHANGE: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host (L "  [警告] 无法广播 WM_SETTINGCHANGE 消息：$($_.Exception.Message)" "  [WARN] Could not broadcast WM_SETTINGCHANGE: $($_.Exception.Message)") -ForegroundColor Yellow
     }
 }
 
@@ -248,13 +267,13 @@ function Install-FfmpegDirectFallback {
     $tempZip = Join-Path $env:TEMP "mydvid_ffmpeg_$runId.zip"
     $tempExtract = Join-Path $env:TEMP "mydvid_ffmpeg_$runId"
 
-    Write-Host "  [AUTO] Downloading FFmpeg essentials zip fallback ($ffmpegUrl)..." -ForegroundColor Cyan
+    Write-Host (L "  [自动] 正在下载 FFmpeg 基础版压缩包（备用方案，$ffmpegUrl）..." "  [AUTO] Downloading FFmpeg essentials zip fallback ($ffmpegUrl)...") -ForegroundColor Cyan
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     try {
         Invoke-WebRequest -Uri $ffmpegUrl -OutFile $tempZip -UseBasicParsing -ErrorAction Stop
         if (-not (Test-Path -LiteralPath $tempZip)) {
-            throw "Downloaded archive missing at $tempZip"
+            throw (L "下载的压缩包不存在：$tempZip" "Downloaded archive missing at $tempZip")
         }
 
         New-Item -ItemType Directory -Path $tempExtract -Force | Out-Null
@@ -264,7 +283,7 @@ function Install-FfmpegDirectFallback {
         $ffprobeFile = Get-ChildItem -Path $tempExtract -Filter "ffprobe.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
 
         if (-not $ffmpegFile) {
-            throw "ffmpeg.exe was not found inside the downloaded archive."
+            throw (L "下载的压缩包内未找到 ffmpeg.exe。" "ffmpeg.exe was not found inside the downloaded archive.")
         }
 
         New-Item -ItemType Directory -Path $destBinDir -Force | Out-Null
@@ -273,7 +292,7 @@ function Install-FfmpegDirectFallback {
             Copy-Item -LiteralPath $ffprobeFile.FullName -Destination (Join-Path $destBinDir "ffprobe.exe") -Force
         }
 
-        Write-Host "  [OK] Extracted FFmpeg binaries to $destBinDir" -ForegroundColor Green
+        Write-Host (L "  [完成] 已将 FFmpeg 程序解压到 $destBinDir" "  [OK] Extracted FFmpeg binaries to $destBinDir") -ForegroundColor Green
         Add-UserPathAndBroadcast -DirPath $destBinDir
         Refresh-SessionPath
     }
@@ -318,13 +337,13 @@ function Install-DenoDirectFallback {
     $tempZip = Join-Path $env:TEMP "mydvid_deno_$runId.zip"
     $tempExtract = Join-Path $env:TEMP "mydvid_deno_$runId"
 
-    Write-Host "  [AUTO] Downloading Deno runtime zip fallback ($denoUrl)..." -ForegroundColor Cyan
+    Write-Host (L "  [自动] 正在下载 Deno 运行时压缩包（备用方案，$denoUrl）..." "  [AUTO] Downloading Deno runtime zip fallback ($denoUrl)...") -ForegroundColor Cyan
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     try {
         Invoke-WebRequest -Uri $denoUrl -OutFile $tempZip -UseBasicParsing -ErrorAction Stop
         if (-not (Test-Path -LiteralPath $tempZip)) {
-            throw "Downloaded archive missing at $tempZip"
+            throw (L "下载的压缩包不存在：$tempZip" "Downloaded archive missing at $tempZip")
         }
 
         New-Item -ItemType Directory -Path $tempExtract -Force | Out-Null
@@ -332,13 +351,13 @@ function Install-DenoDirectFallback {
 
         $denoFile = Get-ChildItem -Path $tempExtract -Filter "deno.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $denoFile) {
-            throw "deno.exe was not found inside the downloaded archive."
+            throw (L "下载的压缩包内未找到 deno.exe。" "deno.exe was not found inside the downloaded archive.")
         }
 
         New-Item -ItemType Directory -Path $destBinDir -Force | Out-Null
         Copy-Item -LiteralPath $denoFile.FullName -Destination (Join-Path $destBinDir "deno.exe") -Force
 
-        Write-Host "  [OK] Extracted Deno runtime to $destBinDir" -ForegroundColor Green
+        Write-Host (L "  [完成] 已将 Deno 运行时解压到 $destBinDir" "  [OK] Extracted Deno runtime to $destBinDir") -ForegroundColor Green
         Add-UserPathAndBroadcast -DirPath $destBinDir
         Refresh-SessionPath
     }
@@ -533,13 +552,13 @@ function Get-InstalledBrowserOrigins {
 try {
     Write-Host ""
     Write-Host "================================================================" -ForegroundColor Cyan
-    Write-Host " MyDvid Local Downloader - One-Click Companion Setup" -ForegroundColor Cyan
+    Write-Host (L " MyDvid 本地下载器 - 一键安装配套程序" " MyDvid Local Downloader - One-Click Companion Setup") -ForegroundColor Cyan
     Write-Host "================================================================" -ForegroundColor Cyan
 
     # ---------------------------------------------------------------------------
     # Step 1: Refresh PATH & Provision / Validate Local Dependencies
     # ---------------------------------------------------------------------------
-    Write-Host "`n[1/5] Refreshing PATH & checking local dependencies..." -ForegroundColor White
+    Write-Host (L "`n[1/5] 正在刷新 PATH 并检查本地依赖..." "`n[1/5] Refreshing PATH & checking local dependencies...") -ForegroundColor White
 
     Refresh-SessionPath
     $WingetPath = Resolve-ValidExecutable -Name "winget"
@@ -566,12 +585,12 @@ try {
         }
     }
     else {
-        Write-Host "  [AUTO] Updating yt-dlp..." -ForegroundColor Cyan
+        Write-Host (L "  [自动] 正在更新 yt-dlp..." "  [AUTO] Updating yt-dlp...") -ForegroundColor Cyan
         try {
             & $YtDlpPath -U | Out-Null
         }
         catch {
-            Write-Host "  [WARN] yt-dlp self-update skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host (L "  [警告] 跳过 yt-dlp 自我更新：$($_.Exception.Message)" "  [WARN] yt-dlp self-update skipped: $($_.Exception.Message)") -ForegroundColor Yellow
         }
     }
 
@@ -588,7 +607,7 @@ try {
                 Install-FfmpegDirectFallback
             }
             catch {
-                Write-Host "  [WARN] FFmpeg direct ZIP fallback failed: $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host (L "  [警告] FFmpeg 直链压缩包备用下载失败：$($_.Exception.Message)" "  [WARN] FFmpeg direct ZIP fallback failed: $($_.Exception.Message)") -ForegroundColor Yellow
             }
             $FfmpegPath = Find-FfmpegExecutable
         }
@@ -608,7 +627,7 @@ try {
                 Install-DenoDirectFallback
             }
             catch {
-                Write-Host "  [WARN] Deno direct ZIP fallback failed: $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host (L "  [警告] Deno 直链压缩包备用下载失败：$($_.Exception.Message)" "  [WARN] Deno direct ZIP fallback failed: $($_.Exception.Message)") -ForegroundColor Yellow
             }
             $DenoPath = Find-DenoExecutable
         }
@@ -642,56 +661,56 @@ try {
     }
 
     if ($MissingFatal.Count -gt 0) {
-        Write-Host "  [ERROR] Required dependencies could not be found or installed:" -ForegroundColor Red
+        Write-Host (L "  [错误] 未能找到或安装必需的依赖：" "  [ERROR] Required dependencies could not be found or installed:") -ForegroundColor Red
         foreach ($item in $MissingFatal) {
             Write-Host "    - $item" -ForegroundColor Red
         }
         if (-not $WingetPath) {
-            Write-Host "  [HINT] 'winget' was not found on this machine. Install Python 3.13, yt-dlp, and FFmpeg manually, then re-run setup.bat." -ForegroundColor Yellow
+            Write-Host (L "  [提示] 本机未找到 'winget'。请手动安装 Python 3.13、yt-dlp 和 FFmpeg，然后重新运行 setup.bat。" "  [HINT] 'winget' was not found on this machine. Install Python 3.13, yt-dlp, and FFmpeg manually, then re-run setup.bat.") -ForegroundColor Yellow
         }
-        throw "Missing required runtime dependencies."
+        throw (L "缺少必需的运行时依赖。" "Missing required runtime dependencies.")
     }
 
-    Write-Host "  [OK] Python : $PythonPath" -ForegroundColor Green
-    Write-Host "  [OK] yt-dlp : $YtDlpPath" -ForegroundColor Green
+    Write-Host (L "  [完成] Python : $PythonPath" "  [OK] Python : $PythonPath") -ForegroundColor Green
+    Write-Host (L "  [完成] yt-dlp : $YtDlpPath" "  [OK] yt-dlp : $YtDlpPath") -ForegroundColor Green
 
     if ($FfmpegInPath) {
-        Write-Host "  [OK] FFmpeg : $FfmpegInPath" -ForegroundColor Green
+        Write-Host (L "  [完成] FFmpeg : $FfmpegInPath" "  [OK] FFmpeg : $FfmpegInPath") -ForegroundColor Green
     }
     else {
-        Write-Host "  [OK] FFmpeg : $FfmpegPath (verified on disk; pinned into host.bat PATH)" -ForegroundColor Green
-        Write-Host "  [WARN] 'ffmpeg' is not yet visible in older terminal sessions. Restart open terminals or browsers if needed." -ForegroundColor Yellow
+        Write-Host (L "  [完成] FFmpeg : $FfmpegPath（已在磁盘验证；已固定写入 host.bat 的 PATH）" "  [OK] FFmpeg : $FfmpegPath (verified on disk; pinned into host.bat PATH)") -ForegroundColor Green
+        Write-Host (L "  [警告] 已打开的旧终端会话尚无法识别 'ffmpeg'。如有需要，请重启终端或浏览器。" "  [WARN] 'ffmpeg' is not yet visible in older terminal sessions. Restart open terminals or browsers if needed.") -ForegroundColor Yellow
     }
 
     if ($DenoInPath) {
-        Write-Host "  [OK] Deno   : $DenoInPath" -ForegroundColor Green
+        Write-Host (L "  [完成] Deno   : $DenoInPath" "  [OK] Deno   : $DenoInPath") -ForegroundColor Green
     }
     elseif ($DenoPath) {
-        Write-Host "  [OK] Deno   : $DenoPath (detected in WinGet package; pinned into host.bat PATH)" -ForegroundColor Green
-        Write-Host "  [WARN] 'deno' is not yet visible in your global shell PATH. Restart open terminals or sign out/in to refresh PATH manually." -ForegroundColor Yellow
+        Write-Host (L "  [完成] Deno   : $DenoPath（在 WinGet 包中检测到；已固定写入 host.bat 的 PATH）" "  [OK] Deno   : $DenoPath (detected in WinGet package; pinned into host.bat PATH)") -ForegroundColor Green
+        Write-Host (L "  [警告] 全局 shell PATH 尚无法识别 'deno'。请重启已打开的终端，或注销后重新登录以刷新 PATH。" "  [WARN] 'deno' is not yet visible in your global shell PATH. Restart open terminals or sign out/in to refresh PATH manually.") -ForegroundColor Yellow
     }
     elseif ($NodePath) {
-        Write-Host "  [OK] JS EJS : Node.js ($NodePath) [auto-fallback enabled]" -ForegroundColor Green
-        Write-Host "  [WARN] 'deno' not found in PATH (Node.js will handle EJS challenges). If WinGet just installed Deno, restart your terminal/browser to refresh PATH." -ForegroundColor Yellow
+        Write-Host (L "  [完成] JS EJS : Node.js ($NodePath)［已启用自动回退］" "  [OK] JS EJS : Node.js ($NodePath) [auto-fallback enabled]") -ForegroundColor Green
+        Write-Host (L "  [警告] PATH 中未找到 'deno'（将由 Node.js 处理 EJS 校验）。如果 WinGet 刚安装了 Deno，请重启终端/浏览器刷新 PATH。" "  [WARN] 'deno' not found in PATH (Node.js will handle EJS challenges). If WinGet just installed Deno, restart your terminal/browser to refresh PATH.") -ForegroundColor Yellow
     }
     else {
-        Write-Host "  [WARN] Neither 'deno' nor 'node' found in PATH. Restart your terminal/browser if WinGet just installed yt-dlp/Deno, or run: winget install -e --id DenoLand.Deno" -ForegroundColor Yellow
+        Write-Host (L "  [警告] PATH 中既未找到 'deno' 也未找到 'node'。如果 WinGet 刚安装了 yt-dlp/Deno，请重启终端/浏览器，或运行：winget install -e --id DenoLand.Deno" "  [WARN] Neither 'deno' nor 'node' found in PATH. Restart your terminal/browser if WinGet just installed yt-dlp/Deno, or run: winget install -e --id DenoLand.Deno") -ForegroundColor Yellow
     }
 
     if ($WtPath) {
-        Write-Host "  [OK] Term   : Windows Terminal ($WtPath)" -ForegroundColor Green
+        Write-Host (L "  [完成] 终端   : Windows Terminal ($WtPath)" "  [OK] Term   : Windows Terminal ($WtPath)") -ForegroundColor Green
     }
     else {
-        Write-Host "  [INFO] Windows Terminal (wt.exe) not found; standalone Python console will be used." -ForegroundColor DarkGray
+        Write-Host (L "  [信息] 未找到 Windows Terminal（wt.exe）；将使用独立的 Python 控制台。" "  [INFO] Windows Terminal (wt.exe) not found; standalone Python console will be used.") -ForegroundColor DarkGray
     }
 
     # ---------------------------------------------------------------------------
     # Step 2: Resolve or Compute Deterministic Extension ID
     # ---------------------------------------------------------------------------
-    Write-Host "`n[2/5] Resolving Chromium Extension ID..." -ForegroundColor White
+    Write-Host (L "`n[2/5] 正在解析 Chromium 扩展 ID..." "`n[2/5] Resolving Chromium Extension ID...") -ForegroundColor White
 
     if (-not (Test-Path -LiteralPath $ExtManifestPath)) {
-        throw "Extension manifest not found at: $ExtManifestPath"
+        throw (L "未找到扩展清单文件：$ExtManifestPath" "Extension manifest not found at: $ExtManifestPath")
     }
 
     $ExtManifestRaw = Get-Content -LiteralPath $ExtManifestPath -Raw -Encoding UTF8
@@ -702,10 +721,10 @@ try {
     if ($ExtensionId.Trim() -ne "") {
         $Candidate = $ExtensionId.Trim().ToLowerInvariant()
         if ($Candidate -notmatch "^[a-p]{32}$") {
-            throw "Invalid -ExtensionId '$ExtensionId'. Chromium Extension IDs must be exactly 32 characters using letters a-p."
+            throw (L "无效的 -ExtensionId '$ExtensionId'。Chromium 扩展 ID 必须为 32 位 a-p 之间的字母。" "Invalid -ExtensionId '$ExtensionId'. Chromium Extension IDs must be exactly 32 characters using letters a-p.")
         }
         $ResolvedId = $Candidate
-        Write-Host "  [OK] Using manual override Extension ID: $ResolvedId" -ForegroundColor Green
+        Write-Host (L "  [完成] 使用手动指定的扩展 ID：$ResolvedId" "  [OK] Using manual override Extension ID: $ResolvedId") -ForegroundColor Green
     }
     else {
         $ExistingKey = ""
@@ -724,20 +743,20 @@ try {
             $ManifestJsonOut = $ExtManifestObj | ConvertTo-Json -Depth 10
             Write-Utf8NoBom -Path $ExtManifestPath -Content ($ManifestJsonOut + "`n")
             $ExistingKey = $NewKey
-            Write-Host "  [OK] Generated static 2048-bit RSA public key in extension\manifest.json" -ForegroundColor Green
+            Write-Host (L "  [完成] 已在 extension\manifest.json 中生成固定的 2048 位 RSA 公钥" "  [OK] Generated static 2048-bit RSA public key in extension\manifest.json") -ForegroundColor Green
         }
         else {
-            Write-Host "  [OK] Using deterministic RSA public key in extension\manifest.json" -ForegroundColor Green
+            Write-Host (L "  [完成] 使用 extension\manifest.json 中固定的 RSA 公钥" "  [OK] Using deterministic RSA public key in extension\manifest.json") -ForegroundColor Green
         }
 
         $ResolvedId = Get-ChromiumExtensionIdFromKey -Base64Key $ExistingKey
-        Write-Host "  [OK] Extension ID : $ResolvedId" -ForegroundColor Green
+        Write-Host (L "  [完成] 扩展 ID：$ResolvedId" "  [OK] Extension ID : $ResolvedId") -ForegroundColor Green
     }
 
     # ---------------------------------------------------------------------------
     # Step 3: Generate host.bat & Ensure Portable Download Folder
     # ---------------------------------------------------------------------------
-    Write-Host "`n[3/5] Generating host.bat & verifying download directory..." -ForegroundColor White
+    Write-Host (L "`n[3/5] 正在生成 host.bat 并验证下载目录..." "`n[3/5] Generating host.bat & verifying download directory...") -ForegroundColor White
 
     $BinDirs = New-Object System.Collections.Generic.List[string]
     $SeenBinDirs = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
@@ -762,7 +781,7 @@ try {
     }
     $HostBatLines += "`"$PythonPath`" -u `"%~dp0bridge.py`" %*"
     Write-Utf8NoBom -Path $HostBatPath -Content (($HostBatLines -join "`r`n") + "`r`n")
-    Write-Host "  [OK] Wrote launcher : $HostBatPath" -ForegroundColor Green
+    Write-Host (L "  [完成] 已写入启动脚本：$HostBatPath" "  [OK] Wrote launcher : $HostBatPath") -ForegroundColor Green
 
     $CfgDlRaw = "%USERPROFILE%\Downloads\Videos"
     if (Test-Path -LiteralPath $ConfigJsonPath) {
@@ -775,20 +794,20 @@ try {
     try {
         if (-not (Test-Path -LiteralPath $DefaultDlDir)) {
             New-Item -ItemType Directory -Path $DefaultDlDir -Force -ErrorAction Stop | Out-Null
-            Write-Host "  [OK] Created download folder  : $DefaultDlDir" -ForegroundColor Green
+            Write-Host (L "  [完成] 已创建下载文件夹  ：$DefaultDlDir" "  [OK] Created download folder  : $DefaultDlDir") -ForegroundColor Green
         }
         else {
-            Write-Host "  [OK] Verified download folder : $DefaultDlDir" -ForegroundColor Green
+            Write-Host (L "  [完成] 已验证下载文件夹 ：$DefaultDlDir" "  [OK] Verified download folder : $DefaultDlDir") -ForegroundColor Green
         }
     }
     catch {
-        Write-Host "  [INFO] Download folder will be created on first download: $DefaultDlDir" -ForegroundColor Yellow
+        Write-Host (L "  [信息] 下载文件夹将在首次下载时自动创建：$DefaultDlDir" "  [INFO] Download folder will be created on first download: $DefaultDlDir") -ForegroundColor Yellow
     }
 
     # ---------------------------------------------------------------------------
     # Step 4: Generate BOM-Free com.mydvid.host.json & Register HKCU Keys
     # ---------------------------------------------------------------------------
-    Write-Host "`n[4/5] Writing Native Messaging manifest & registering browsers..." -ForegroundColor White
+    Write-Host (L "`n[4/5] 正在写入原生消息清单并注册浏览器..." "`n[4/5] Writing Native Messaging manifest & registering browsers...") -ForegroundColor White
 
     $AllowedOrigins = New-Object System.Collections.Generic.List[string]
     $SeenOrigins = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
@@ -815,7 +834,7 @@ try {
     }
 
     Write-Utf8NoBom -Path $NativeManifestPath -Content (($NativeManifestObj | ConvertTo-Json -Depth 6) + "`n")
-    Write-Host "  [OK] Wrote manifest : $NativeManifestPath" -ForegroundColor Green
+    Write-Host (L "  [完成] 已写入清单：$NativeManifestPath" "  [OK] Wrote manifest : $NativeManifestPath") -ForegroundColor Green
 
     foreach ($RegPath in $RegistryPaths) {
         $ParentRegPath = Split-Path -Parent $RegPath
@@ -829,59 +848,60 @@ try {
 
         $VerifiedValue = (Get-ItemProperty -Path $RegPath)."(Default)"
         if ($VerifiedValue -ne $NativeManifestPath) {
-            throw "Registry verification failed for $RegPath"
+            throw (L "注册表验证失败：$RegPath" "Registry verification failed for $RegPath")
         }
-        Write-Host "  [OK] Registered HKCU: $RegPath" -ForegroundColor Green
+        Write-Host (L "  [完成] 已注册 HKCU：$RegPath" "  [OK] Registered HKCU: $RegPath") -ForegroundColor Green
     }
 
     # ---------------------------------------------------------------------------
     # Step 5: Copy Extension Path to Clipboard, Print Instructions & Open Brave
     # ---------------------------------------------------------------------------
-    Write-Host "`n[5/5] Finalizing onboarding shortcuts..." -ForegroundColor White
+    Write-Host (L "`n[5/5] 正在完成引导快捷操作..." "`n[5/5] Finalizing onboarding shortcuts...") -ForegroundColor White
 
     $CopiedToClipboard = $false
     try {
         Set-Clipboard -Value $ExtDirPath -ErrorAction Stop
         $CopiedToClipboard = $true
-        Write-Host "  [OK] Copied extension folder path to clipboard!" -ForegroundColor Green
+        Write-Host (L "  [完成] 已将扩展文件夹路径复制到剪贴板！" "  [OK] Copied extension folder path to clipboard!") -ForegroundColor Green
     }
     catch {
-        Write-Host "  [INFO] Could not copy to clipboard automatically; copy the path shown below." -ForegroundColor Yellow
+        Write-Host (L "  [信息] 无法自动复制到剪贴板，请手动复制下方显示的路径。" "  [INFO] Could not copy to clipboard automatically; copy the path shown below.") -ForegroundColor Yellow
     }
 
     $BraveExe = Find-BraveExecutable
     if ($BraveExe -and -not $NoBrowserLaunch) {
         try {
             Start-Process -FilePath $BraveExe -ArgumentList "brave://extensions" | Out-Null
-            Write-Host "  [OK] Opened brave://extensions in Brave Browser" -ForegroundColor Green
+            Write-Host (L "  [完成] 已在 Brave 浏览器中打开 brave://extensions" "  [OK] Opened brave://extensions in Brave Browser") -ForegroundColor Green
         }
         catch {
-            Write-Host "  [INFO] Open brave://extensions manually in Brave Browser." -ForegroundColor Yellow
+            Write-Host (L "  [信息] 请在 Brave 浏览器中手动打开 brave://extensions。" "  [INFO] Open brave://extensions manually in Brave Browser.") -ForegroundColor Yellow
         }
     }
     elseif ($BraveExe) {
-        Write-Host "  [OK] Brave detected at: $BraveExe (browser launch skipped via -NoBrowserLaunch)" -ForegroundColor DarkGray
+        Write-Host (L "  [完成] 检测到 Brave：$BraveExe（已通过 -NoBrowserLaunch 跳过启动浏览器）" "  [OK] Brave detected at: $BraveExe (browser launch skipped via -NoBrowserLaunch)") -ForegroundColor DarkGray
     }
 
     Write-Host ""
     Write-Host "================================================================" -ForegroundColor Green
-    Write-Host " Setup Complete! You can now load the extension folder in your browser." -ForegroundColor Green
+    Write-Host (L " 安装完成！现在可以在浏览器中加载扩展文件夹了。" " Setup Complete! You can now load the extension folder in your browser.") -ForegroundColor Green
     Write-Host "================================================================" -ForegroundColor Green
-    Write-Host " Finish loading the extension in 3 quick steps:" -ForegroundColor White
-    Write-Host "   1. In Brave (brave://extensions), Chrome (chrome://extensions), or Edge (edge://extensions),"
-    Write-Host "      enable 'Developer mode' in the top-right corner."
+    Write-Host (L " 只需 3 步即可完成扩展加载：" " Finish loading the extension in 3 quick steps:") -ForegroundColor White
+    Write-Host (L "   1. 在 Brave（brave://extensions）、Chrome（chrome://extensions）或 Edge（edge://extensions）中，" "   1. In Brave (brave://extensions), Chrome (chrome://extensions), or Edge (edge://extensions),")
+    Write-Host (L "      打开右上角的「开发者模式」开关。" "      enable 'Developer mode' in the top-right corner.")
     if ($CopiedToClipboard) {
-        Write-Host "   2. Click 'Load unpacked' and press Ctrl+V to paste (already in your clipboard):"
+        Write-Host (L "   2. 点击「加载已解压的扩展程序」，按 Ctrl+V 粘贴（已复制到剪贴板）：" "   2. Click 'Load unpacked' and press Ctrl+V to paste (already in your clipboard):")
     }
     else {
-        Write-Host "   2. Click 'Load unpacked' and select this folder:"
+        Write-Host (L "   2. 点击「加载已解压的扩展程序」，并选择此文件夹：" "   2. Click 'Load unpacked' and select this folder:")
     }
     Write-Host "      $ExtDirPath" -ForegroundColor Cyan
-    Write-Host "   3. Extension ID is fixed to '$ResolvedId' (click 'Retry Connection' inside the MyDvid popup if already open)." -ForegroundColor Cyan
+    Write-Host (L "   3. 扩展 ID 固定为 '$ResolvedId'（若 MyDvid 弹窗已打开，请点击「重试连接」）。" "   3. Extension ID is fixed to '$ResolvedId' (click 'Retry Connection' inside the MyDvid popup if already open).") -ForegroundColor Cyan
     Write-Host ""
 }
 catch {
     Write-Host ""
-    Write-Host "Setup failed: $_" -ForegroundColor Red
+    Write-Host (L "[错误] MyDvid 配套程序安装失败（退出代码 1）。" "[ERROR] MyDvid Companion setup failed (exit code 1).") -ForegroundColor Red
+    Write-Host (L "安装失败：$_" "Setup failed: $_") -ForegroundColor Red
     exit 1
 }

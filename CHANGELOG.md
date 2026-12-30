@@ -2,6 +2,12 @@
 
 All notable changes to **MyDvid Local Downloader** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Full Chinese Localization:** Automatic Chinese UI across the extension (popup, settings, notifications, `_locales` metadata), installation/uninstall scripts (`install.ps1`, `uninstall.ps1`, `setup.bat`), and native host (`bridge.py`, `runner.py`) whenever the Windows/Chromium UI language is Chinese; English environments remain unchanged. A **Language** selector (`Auto (System)` / `English` / `简体中文` / `繁體中文`) in Settings lets users override and persist the preference, syncing to the background service worker as well. Both Simplified (`zh-CN`) and Traditional (`zh-TW`, `zh-HK`, `zh-Hant`) Chinese variants are supported, including a full Traditional Chinese dictionary and `_locales/zh_TW` metadata. Added `README.zh-CN.md` with a language switcher in `README.md`.
+- **Stream Link Expand & Copy:** Each detected stream now has a collapse/expand toggle next to its Download button to reveal the full stream URL, plus a one-click Copy button that writes the URL to the clipboard with visual feedback.
+
 ## [1.3.1] - 2026-12-14
 
 ### Added & Fixed

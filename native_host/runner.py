@@ -52,6 +52,71 @@ ORPHAN_STAGING_TTL_SECONDS = 15 * 60   # 15 minutes for orphaned staging dirs
 FAILED_JOB_TTL_SECONDS = 2 * 3600      # 2 hours for failed jobs
 PAUSED_OFFLINE_TTL_SECONDS = 6 * 3600  # 6 hours for paused_offline jobs
 
+
+def is_chinese_system_locale() -> bool:
+    """Return True when the Windows UI / system locale is Chinese."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # Prefer modern Windows MUI API GetUserPreferredUILanguages (BCP 47 tags)
+            MUI_LANGUAGE_NAME = 0x8
+            ERROR_INSUFFICIENT_BUFFER = 122
+            num_langs = ctypes.c_uint32(0)
+            buf_len = ctypes.c_uint32(0)
+            fn = kernel32.GetUserPreferredUILanguages
+            fn.argtypes = [
+                ctypes.c_uint32,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+            ]
+            fn.restype = ctypes.c_int
+            ok = fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), None, ctypes.byref(buf_len))
+            if (ok or ctypes.get_last_error() == ERROR_INSUFFICIENT_BUFFER) and buf_len.value > 0:
+                for _ in range(2):
+                    buf = ctypes.create_unicode_buffer(buf_len.value)
+                    if fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), ctypes.byref(buf), ctypes.byref(buf_len)):
+                        langs = [item for item in buf[:buf_len.value].split("\x00") if item]
+                        if langs:
+                            return langs[0].lower().startswith("zh")
+                        break
+                    if ctypes.get_last_error() != ERROR_INSUFFICIENT_BUFFER or buf_len.value == 0:
+                        break
+        except Exception:
+            pass
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_default = kernel32.GetUserDefaultUILanguage
+            get_default.argtypes = []
+            get_default.restype = ctypes.c_uint16
+            lang_id = int(get_default())
+            if lang_id:
+                return (lang_id & 0x03FF) == 0x04
+        except Exception:
+            pass
+    try:
+        import locale
+        loc = locale.getlocale()[0] or ""
+        if loc.lower().startswith("zh"):
+            return True
+    except Exception:
+        pass
+    for var in ("LANG", "LC_ALL", "LC_MESSAGES"):
+        if os.environ.get(var, "").lower().startswith("zh"):
+            return True
+    return False
+
+
+ZH_LOCALE = is_chinese_system_locale()
+
+
+def L(zh: str, en: str) -> str:
+    """Return the Chinese or English console message based on the system locale."""
+    return zh if ZH_LOCALE else en
+
+
 # Win32 Console Control Event constants
 CTRL_C_EVENT = 0
 CTRL_BREAK_EVENT = 1
@@ -629,9 +694,9 @@ def _on_console_ctrl_event(ctrl_type: int) -> bool:
         _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
         reason = (
-            "Download cancelled (terminal window closed)."
+            L("下载已取消（终端窗口已关闭）。", "Download cancelled (terminal window closed).")
             if int(ctrl_type) == CTRL_CLOSE_EVENT
-            else "Download interrupted by user."
+            else L("下载被用户中断。", "Download interrupted by user.")
         )
         write_job_status("failed", error=reason)
         terminate_active_child()
@@ -825,7 +890,7 @@ NETWORK_ERROR_RE = re.compile(
     r"No\s+route\s+to\s+host|timed\s+out)",
     re.IGNORECASE,
 )
-PAUSED_OFFLINE_MESSAGE = "Paused \u2014 waiting for internet connection..."
+PAUSED_OFFLINE_MESSAGE = L("已暂停 —— 等待网络连接...", "Paused \u2014 waiting for internet connection...")
 
 
 def is_network_disconnect_error(output_text: str) -> bool:
@@ -1456,7 +1521,10 @@ def ensure_mp4_audio_compatibility(staged_files: list[str], cfg: dict[str, Any])
             continue
 
         write_job_status("merging", percent=max(float(_LIVE_STATE.get("percent") or 0.0), 99.0), speed="", eta="")
-        print(f"\n{C_CYAN}[MyDvid]{C_RESET} Converting non-standard MP4 audio track to AAC (video stream copied untouched)...")
+        print(f"\n{C_CYAN}[MyDvid]{C_RESET} " + L(
+            "正在将非标准 MP4 音轨转换为 AAC（视频流原样复制）...",
+            "Converting non-standard MP4 audio track to AAC (video stream copied untouched)..."
+        ))
         temp_out = f"{mp4_path}.aac_remux.mp4"
         try:
             base_cmd = [
@@ -1518,7 +1586,10 @@ def ensure_mp4_audio_compatibility(staged_files: list[str], cfg: dict[str, Any])
                 )
             if remux_rc == 0 and not _ABORT_EVENT.is_set() and os.path.isfile(temp_out):
                 atomic_replace_with_retry(temp_out, mp4_path)
-                print(f"{C_GREEN}[MyDvid]{C_RESET} Audio remuxed to AAC cleanly.")
+                print(f"{C_GREEN}[MyDvid]{C_RESET} " + L(
+                    "音轨已成功转为 AAC。",
+                    "Audio remuxed to AAC cleanly."
+                ))
         finally:
             _safe_unlink_file(temp_out)
 
@@ -1745,47 +1816,62 @@ def reveal_downloaded_output(moved_files: list[str], download_dir: str) -> str |
 def print_banner(job: dict[str, Any], download_dir: str, js_label: str) -> None:
     parsed = urllib.parse.urlsplit(job.get("targetUrl", ""))
     host = parsed.hostname or "unknown"
-    mode_str = "STREAM (HLS/DASH)" if job.get("mode") == "stream" else "PAGE EXTRACTOR"
+    mode_str = L("流（HLS/DASH）", "STREAM (HLS/DASH)") if job.get("mode") == "stream" else L("页面提取", "PAGE EXTRACTOR")
     raw_qual = str(job.get("quality") or "best").strip().lower()
     if raw_qual == "best":
-        qual_str = "Auto-Best (Up to 4K MP4)"
+        qual_str = L("自动最佳（最高 4K MP4）", "Auto-Best (Up to 4K MP4)")
     elif raw_qual == "mp3" or job.get("streamRole") == "audio":
-        qual_str = "Audio Only (MP3)"
+        qual_str = L("仅音频（MP3）", "Audio Only (MP3)")
     elif raw_qual == "variant_locked" or job.get("streamRole") == "variant":
-        vres = job.get("variantResolution") or "Native"
-        qual_str = f"Locked Variant ({vres} MP4)"
+        vres = job.get("variantResolution") or L("原始", "Native")
+        qual_str = L(f"锁定变体（{vres} MP4）", f"Locked Variant ({vres} MP4)")
     else:
-        qual_str = f"{raw_qual} Capped (MP4)"
+        qual_str = L(f"{raw_qual} 上限（MP4）", f"{raw_qual} Capped (MP4)")
     cookie_str = (
-        f"Active ({job.get('cookieCount', 0)} scoped cookies)"
+        L(f"已启用（{job.get('cookieCount', 0)} 个域名 Cookie）", f"Active ({job.get('cookieCount', 0)} scoped cookies)")
         if job.get("hasCookies")
-        else "Off (Smart Auto-Cookies)"
+        else L("关闭（智能自动 Cookie）", "Off (Smart Auto-Cookies)")
     )
 
     print(f"{C_BOLD}{C_CYAN}===================================================================={C_RESET}")
-    print(f" {C_BOLD}MyDvid Local Downloader{C_RESET}  {C_DIM}•  100% Local yt-dlp + FFmpeg Engine{C_RESET}")
+    print(f" {C_BOLD}" + L("MyDvid 本地下载器", "MyDvid Local Downloader") + f"{C_RESET}  {C_DIM}•  " + L("100% 本地 yt-dlp + FFmpeg 引擎", "100% Local yt-dlp + FFmpeg Engine") + f"{C_RESET}")
     print(f"{C_BOLD}{C_CYAN}===================================================================={C_RESET}")
     if job.get("titleHint"):
-        print(f" {C_BOLD}Title   :{C_RESET} {job['titleHint'][:76]}")
-    print(f" {C_BOLD}Source  :{C_RESET} {host}  [{mode_str}]")
+        print(f" {C_BOLD}{L('标题', 'Title')}   :{C_RESET} {job['titleHint'][:76]}")
+    print(f" {C_BOLD}{L('来源', 'Source')}  :{C_RESET} {host}  [{mode_str}]")
     threads_num = job.get("threads", 8)
-    print(f" {C_BOLD}Quality :{C_RESET} {qual_str}   |   {C_BOLD}Threads:{C_RESET} -N {threads_num}")
-    print(f" {C_BOLD}Cookies :{C_RESET} {cookie_str}   |   {C_BOLD}JS Runtime:{C_RESET} {js_label}")
-    print(f" {C_BOLD}Save To :{C_RESET} {download_dir}  {C_DIM}(staged){C_RESET}")
+    print(f" {C_BOLD}{L('画质', 'Quality')} :{C_RESET} {qual_str}   |   {C_BOLD}{L('线程', 'Threads')}:{C_RESET} -N {threads_num}")
+    print(f" {C_BOLD}{L('Cookie', 'Cookies')} :{C_RESET} {cookie_str}   |   {C_BOLD}JS Runtime:{C_RESET} {js_label}")
+    print(f" {C_BOLD}{L('保存至', 'Save To')} :{C_RESET} {download_dir}  {C_DIM}{L('（暂存中）', '(staged)')}{C_RESET}")
     print(f"{C_CYAN}--------------------------------------------------------------------{C_RESET}\n", flush=True)
     sys.stdout.flush()
 
 
 def print_failure_hints(job: dict[str, Any]) -> None:
     target = (job.get("targetUrl") or "").lower()
-    print(f"\n{C_YELLOW}Troubleshooting Hints:{C_RESET}")
+    print(f"\n{C_YELLOW}{L('故障排查提示：', 'Troubleshooting Hints:')}{C_RESET}")
     if ("youtube.com" in target or "youtu.be" in target) and not job.get("hasCookies"):
-        print("  • Age-restricted, Private, or Members-only YouTube video? Re-open the popup,")
-        print("    check the [Cookies] box, and click Download again.")
+        print(L(
+            "  • 遇到年龄限制、私密或会员专属 YouTube 视频？请重新打开插件弹窗，",
+            "  • Age-restricted, Private, or Members-only YouTube video? Re-open the popup,"
+        ))
+        print(L(
+            "    勾选 [Cookies] 选项，然后再次点击下载。",
+            "    check the [Cookies] box, and click Download again."
+        ))
     if job.get("mode") == "stream":
-        print("  • Received HTTP 403 Forbidden? Signed HLS/DASH tokens expire quickly—refresh")
-        print("    the course/video tab, play for 2 seconds, and click the fresh MASTER stream.")
-        print("  • Note: Widevine / PlayReady / FairPlay DRM-encrypted streams cannot be decrypted.")
+        print(L(
+            "  • 收到 HTTP 403 Forbidden？HLS/DASH 签名令牌过期很快——请刷新",
+            "  • Received HTTP 403 Forbidden? Signed HLS/DASH tokens expire quickly—refresh"
+        ))
+        print(L(
+            "    课程/视频页面，播放 2 秒后点击最新的 MASTER 流。",
+            "    the course/video tab, play for 2 seconds, and click the fresh MASTER stream."
+        ))
+        print(L(
+            "  • 注意：Widevine / PlayReady / FairPlay DRM 加密的流无法解密。",
+            "  • Note: Widevine / PlayReady / FairPlay DRM-encrypted streams cannot be decrypted."
+        ))
 
 
 def parse_cli_args(argv: list[str]) -> tuple[str, bool]:
@@ -1817,9 +1903,9 @@ def main() -> int:
 
     job_id, is_validate_only = parse_cli_args(sys.argv)
     if not job_id or not JOB_ID_RE.match(job_id):
-        print(f"{C_RED}[MyDvid Error]{C_RESET} Invalid or missing job ID argument.")
+        print(f"{C_RED}[MyDvid Error]{C_RESET} " + L("任务 ID 参数无效或缺失。", "Invalid or missing job ID argument."))
         if sys.stdin and sys.stdin.isatty():
-            input("\nPress Enter to close...")
+            input(L("\n按 Enter 键关闭...", "\nPress Enter to close..."))
         return 2
 
     local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
@@ -1849,11 +1935,11 @@ def main() -> int:
 
     try:
         if not os.path.isfile(job_json_path):
-            failure_reason = "Job specification not found (already executed or expired)."
+            failure_reason = L("未找到任务信息（已执行或已过期）。", "Job specification not found (already executed or expired).")
             write_job_status("failed", error=failure_reason, speed="", eta="")
-            print(f"{C_RED}[MyDvid Error]{C_RESET} {failure_reason}")
+            print(f"{C_RED}{L('[MyDvid 错误]', '[MyDvid Error]')}{C_RESET} {failure_reason}")
             if sys.stdin and sys.stdin.isatty():
-                input("\nPress Enter to close...")
+                input(L("\n按 Enter 键关闭...", "\nPress Enter to close..."))
             return 2
 
         cfg = load_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
@@ -1987,7 +2073,7 @@ def main() -> int:
                     else:
                         exit_code = 1
                         _PRESERVE_JOB_FOR_RESUME = True
-                        failure_reason = "yt-dlp finished without producing a media file."
+                        failure_reason = L("yt-dlp 已结束但未生成媒体文件。", "yt-dlp finished without producing a media file.")
                         write_job_status("failed", error=failure_reason, speed="", eta="", download_dir=download_dir)
             elif not check_cancelled_on_disk():
                 _PRESERVE_JOB_FOR_RESUME = True
@@ -2016,16 +2102,16 @@ def main() -> int:
     except KeyboardInterrupt:
         _PRESERVE_JOB_FOR_RESUME = False
         _ABORT_EVENT.set()
-        failure_reason = "Download cancelled by user (Ctrl+C)."
+        failure_reason = L("用户已取消下载（Ctrl+C）。", "Download cancelled by user (Ctrl+C).")
         write_job_status("failed", error=failure_reason, speed="", eta="")
         print(f"\n\n{C_YELLOW}[MyDvid]{C_RESET} {failure_reason}")
         exit_code = 130
     except Exception as exc:
         if not _ABORT_EVENT.is_set() and not check_cancelled_on_disk():
             _PRESERVE_JOB_FOR_RESUME = True
-        failure_reason = str(exc).strip() or "Unexpected error in runner.py"
+        failure_reason = str(exc).strip() or L("runner.py 发生意外错误", "Unexpected error in runner.py")
         write_job_status("failed", error=failure_reason, speed="", eta="")
-        print(f"\n{C_RED}[MyDvid Fatal Error]{C_RESET} {exc}")
+        print(f"\n{C_RED}{L('[MyDvid 致命错误]', '[MyDvid Fatal Error]')}{C_RESET} {exc}")
         exit_code = 1
     finally:
         if not is_validate_only and not _FINAL_STATUS_WRITTEN:
@@ -2034,9 +2120,9 @@ def main() -> int:
             else:
                 _PRESERVE_JOB_FOR_RESUME = True
             fallback_err = (
-                "Download cancelled or interrupted."
+                L("下载已取消或中断。", "Download cancelled or interrupted.")
                 if _ABORT_EVENT.is_set()
-                else (failure_reason or f"Download exited with code {exit_code}.")
+                else (failure_reason or L(f"下载退出，代码 {exit_code}。", f"Download exited with code {exit_code}."))
             )
             write_job_status("failed", error=fallback_err, speed="", eta="")
         # Ensure active child is terminated; cleanup_ephemeral_dirs() preserves staging/jobs when _PRESERVE_JOB_FOR_RESUME is True
@@ -2044,26 +2130,26 @@ def main() -> int:
         cleanup_ephemeral_dirs()
 
     if _ABORT_EVENT.is_set():
-        print(f"\n{C_YELLOW}[MyDvid]{C_RESET} Download interrupted; temporary staging files cleaned up.")
+        print(f"\n{C_YELLOW}[MyDvid]{C_RESET} " + L("下载已中断，临时暂存文件已清理。", "Download interrupted; temporary staging files cleaned up."))
         return 130
 
     if exit_code == 0:
         for final_fp in moved_files:
-            print(f"{C_GREEN}[Saved]{C_RESET} {final_fp}")
+            print(f"{C_GREEN}" + L("[已保存]", "[Saved]") + f"{C_RESET} {final_fp}")
         if should_open_folder_on_finish(job, cfg):
             reveal_downloaded_output(moved_files, _CURRENT_DOWNLOAD_DIR)
         wait_sec = max(0, int(cfg.get("auto_close_seconds_on_success", 3)))
-        print(f"\n{C_BOLD}{C_GREEN}✓ Download completed successfully!{C_RESET} Closing window in {wait_sec}s...")
+        print(f"\n{C_BOLD}{C_GREEN}" + L("✓ 下载成功完成！", "✓ Download completed successfully!") + f"{C_RESET} " + L(f"{wait_sec} 秒后关闭窗口...", f"Closing window in {wait_sec}s..."))
         if wait_sec > 0 and sys.stdin and sys.stdin.isatty():
             time.sleep(wait_sec)
         return 0
 
-    print(f"\n{C_BOLD}{C_RED}✗ Download exited with code {exit_code}.{C_RESET}")
+    print(f"\n{C_BOLD}{C_RED}" + L(f"✗ 下载失败，退出代码 {exit_code}。", f"✗ Download exited with code {exit_code}.") + f"{C_RESET}")
     if job:
         print_failure_hints(job)
     if sys.stdin and sys.stdin.isatty():
         try:
-            input(f"\n{C_BOLD}Press Enter to close this window...{C_RESET}")
+            input(f"\n{C_BOLD}" + L("按 Enter 键关闭此窗口...", "Press Enter to close this window...") + f"{C_RESET}")
         except EOFError:
             pass
     return exit_code

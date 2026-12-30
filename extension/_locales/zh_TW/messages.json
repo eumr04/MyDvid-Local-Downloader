@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "MyDvid 本機下載器",
+    "description": "擴充功能名稱，顯示在瀏覽器擴充功能管理頁面與工具列中。"
+  },
+  "extShortName": {
+    "message": "MyDvid 本機下載器",
+    "description": "工具列按鈕提示文字。"
+  },
+  "extDescription": {
+    "message": "由 yt-dlp 與 FFmpeg 驅動的 100% 本機、零遙測 HLS/DASH 與平台影片下載器。",
+    "description": "擴充功能描述，顯示在瀏覽器擴充功能管理頁面中。"
+  }
+}

@@ -28,7 +28,18 @@
     </div>
 
     <div class="settings-body">
-      <!-- 1. Download Folder -->
+      <!-- 1. Language -->
+      <div class="setting-row">
+        <label for="languageSelect" class="setting-label">Language</label>
+        <select id="languageSelect" class="select-input setting-select">
+          <option value="auto" selected>Auto (System)</option>
+          <option value="en">English</option>
+          <option value="zh">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+        </select>
+      </div>
+
+      <!-- 2. Download Folder -->
       <div class="setting-block">
         <div class="setting-label-row">
           <span class="setting-label">Download Folder</span>
@@ -212,9 +223,9 @@
         MyDvid runs 100% locally on your PC and needs the lightweight Windows companion host.
       </p>
       <ol class="onboarding-steps">
-        <li>Download &amp; extract the <strong>MyDvid Companion</strong> package.</li>
-        <li>Double-click <code>setup.bat</code> to install dependencies (<code>yt-dlp</code>, <code>FFmpeg</code>, <code>Python</code>) and register the host.</li>
-        <li>Click <strong>Retry Connection</strong> below.</li>
+        <li data-i18n-html="onboardingStep1">Download &amp; extract the <strong>MyDvid Companion</strong> package.</li>
+        <li data-i18n-html="onboardingStep2">Double-click <code>setup.bat</code> to install dependencies (<code>yt-dlp</code>, <code>FFmpeg</code>, <code>Python</code>) and register the host.</li>
+        <li data-i18n-html="onboardingStep3">Click <strong>Retry Connection</strong> below.</li>
       </ol>
       <div class="onboarding-actions">
         <button id="downloadCompanionBtn" type="button" class="primary-btn">

@@ -1,4 +1,5 @@
 import { IS_CWS_BUILD, CWS_YOUTUBE_POLICY_NOTICE, isYouTubeDomainUrl } from "./config.js";
+import { t, applyI18n, getLanguagePreference, loadLanguagePreference, saveLanguagePreference } from "./i18n.js";
 
 // Configurable URL opened by the "Download Companion App" onboarding button.
 // Change this constant if hosting your Companion App release zip on a custom URL.
@@ -53,6 +54,7 @@ const els = {
   clearStreamsBtn: document.getElementById("clearStreamsBtn"),
   settingsPanel: document.getElementById("settingsPanel"),
   closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+  languageSelect: document.getElementById("languageSelect"),
   downloadDirDisplay: document.getElementById("downloadDirDisplay"),
   browseFolderBtn: document.getElementById("browseFolderBtn"),
   resetFolderBtn: document.getElementById("resetFolderBtn"),
@@ -140,17 +142,17 @@ let queueLimitActiveIndex = 1;
 
 function formatRelativeAge(ts) {
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (sec < 5) return "just now";
-  if (sec < 60) return `${sec}s ago`;
+  if (sec < 5) return t("just now");
+  if (sec < 60) return t("{sec}s ago", { sec });
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  return `${Math.floor(min / 60)}h ago`;
+  if (min < 60) return t("{min}m ago", { min });
+  return t("{h}h ago", { h: Math.floor(min / 60) });
 }
 
 function showStatus(text, kind = "info") {
   els.statusBanner.hidden = false;
   els.statusBanner.className = `status-banner ${kind}`;
-  els.statusBanner.textContent = text;
+  els.statusBanner.textContent = t(text);
 }
 
 function hideStatus() {
@@ -245,11 +247,16 @@ function updateThreadsConnectionNote() {
 
   if (queueOn && total > 16) {
     els.threadsConnectionNote.classList.add("is-warning");
-    els.threadsConnectionNote.textContent =
-      `\u26A0 ${total} total connections (${maxConc} \u00D7 ${threads}) \u2014 higher risk of HTTP 429 rate limits`;
+    els.threadsConnectionNote.textContent = t(
+      "\u26A0 {total} total connections ({maxConc} \u00D7 {threads}) \u2014 higher risk of HTTP 429 rate limits",
+      { total, maxConc, threads }
+    );
   } else {
     els.threadsConnectionNote.classList.remove("is-warning");
-    els.threadsConnectionNote.textContent = `Total max connections: ${total} (safe <= 16)`;
+    els.threadsConnectionNote.textContent = t(
+      "Total max connections: {total} (safe <= 16)",
+      { total }
+    );
   }
 }
 
@@ -259,15 +266,22 @@ function updateQueueThreadCapCaption() {
   const rec = getRecommendedThreadsForQueue(maxConc);
   const actual = sanitizeThreads(userSettings.threads);
   if (actual === rec) {
-    els.queueThreadCapCaption.textContent =
-      `Auto-tuned target: ${rec} threads/video (max ${rec * maxConc} connections)`;
+    els.queueThreadCapCaption.textContent = t(
+      "Auto-tuned target: {rec} threads/video (max {maxConn} connections)",
+      { rec, maxConn: rec * maxConc }
+    );
   } else {
-    els.queueThreadCapCaption.textContent =
-      `Recommended: ${rec} threads/video \u00B7 Using manual override (${actual}T)`;
+    els.queueThreadCapCaption.textContent = t(
+      "Recommended: {rec} threads/video \u00B7 Using manual override ({actual}T)",
+      { rec, actual }
+    );
   }
 }
 
 function renderSettingsControls() {
+  if (els.languageSelect) {
+    els.languageSelect.value = getLanguagePreference();
+  }
   updateFolderDisplay(userSettings.downloadDir);
   els.openFolderOnFinishCheckbox.checked = Boolean(userSettings.openFolderOnFinish);
   els.defaultQualitySelect.value = sanitizeDefaultQuality(userSettings.defaultQuality);
@@ -289,6 +303,16 @@ function renderSettingsControls() {
   updateThreadsConnectionNote();
   updateQueueThreadCapCaption();
   renderQueueControlBar();
+}
+
+async function handleLanguageChange() {
+  await saveLanguagePreference(els.languageSelect ? els.languageSelect.value : "auto");
+  try {
+    sessionStorage.setItem("mydvidReopenSettings", settingsOpen ? "1" : "0");
+  } catch {
+    // ignore sessionStorage errors
+  }
+  window.location.reload();
 }
 
 function setSettingsOpen(open) {
@@ -352,16 +376,16 @@ function detectPlatformLabel(rawUrl) {
 }
 
 function formatHeightLabel(h) {
-  if (h >= 2160) return `${h}p 4K (MP4)`;
-  if (h >= 1440) return `${h}p QHD (MP4)`;
-  if (h === 1080) return "1080p HD (MP4)";
-  if (h === 720) return "720p HD (MP4)";
-  return `${h}p (MP4)`;
+  if (h >= 2160) return t("{h}p 4K (MP4)", { h });
+  if (h >= 1440) return t("{h}p QHD (MP4)", { h });
+  if (h === 1080) return t("1080p HD (MP4)");
+  if (h === 720) return t("720p HD (MP4)");
+  return t("{h}p (MP4)", { h });
 }
 
 function syncQualityTriggerLabel() {
   const match = qualityOptions.find((o) => o.value === selectedQualityValue);
-  const labelText = match ? match.label : "Auto-Best (Up to 4K MP4)";
+  const labelText = match ? match.label : t("Auto-Best (Up to 4K MP4)");
   els.qualitySelectLabel.textContent = labelText;
   els.qualitySelectBtn.title = labelText;
 }
@@ -456,7 +480,7 @@ function renderQualityMenu() {
     spinner.className = "quality-probing-spinner";
     spinner.textContent = "\u21BB";
     const text = document.createElement("span");
-    text.textContent = "Syncing available qualities...";
+    text.textContent = t("Syncing available qualities...");
     header.appendChild(spinner);
     header.appendChild(text);
     els.qualityMenu.appendChild(header);
@@ -533,19 +557,19 @@ function populateQualityOptions(heights, { preserveCurrentSelection = false } = 
   if (cleanHeights.length > 0) {
     const maxH = cleanHeights[0];
     const maxTag = maxH >= 2160 ? "4K" : `${maxH}p`;
-    nextOptions.push({ value: "best", label: `Auto-Best (${maxTag} Max)` });
+    nextOptions.push({ value: "best", label: t("Auto-Best ({tag} Max)", { tag: maxTag }) });
     for (const h of cleanHeights) {
       nextOptions.push({ value: `${h}p`, label: formatHeightLabel(h) });
     }
   } else {
     nextOptions.push(
-      { value: "best", label: "Auto-Best (Up to 4K MP4)" },
-      { value: "1080p", label: "1080p HD (MP4)" },
-      { value: "720p", label: "720p Compact (MP4)" },
-      { value: "480p", label: "480p (MP4)" }
+      { value: "best", label: t("Auto-Best (Up to 4K MP4)") },
+      { value: "1080p", label: t("1080p HD (MP4)") },
+      { value: "720p", label: t("720p Compact (MP4)") },
+      { value: "480p", label: t("{h}p (MP4)", { h: 480 }) }
     );
   }
-  nextOptions.push({ value: "mp3", label: "Audio Only (M4A/MP3)" });
+  nextOptions.push({ value: "mp3", label: t("Audio Only (M4A/MP3)") });
 
   qualityOptions = nextOptions;
 
@@ -641,7 +665,7 @@ async function tryResolveVisiblePermalink(tabId) {
 async function pingNativeHost({ fromRetry = false } = {}) {
   if (fromRetry) {
     els.retryConnectionBtn.disabled = true;
-    els.retryConnectionBtnText.textContent = "Checking...";
+    els.retryConnectionBtnText.textContent = t("Checking...");
   }
 
   try {
@@ -649,7 +673,9 @@ async function pingNativeHost({ fromRetry = false } = {}) {
     if (res && res.ok) {
       els.hostStatusDot.classList.remove("offline");
       els.hostStatusDot.classList.add("online");
-      els.hostStatusDot.title = `Connected to Native Host (${res.jsRuntime || "ready"})`;
+      els.hostStatusDot.title = t("Connected to Native Host ({runtime})", {
+        runtime: res.jsRuntime || "ready"
+      });
 
       // Sync active download_dir & open_folder_on_finish with host config.json cleanly
       let settingsChanged = false;
@@ -687,7 +713,7 @@ async function pingNativeHost({ fromRetry = false } = {}) {
 
       if (fromRetry) {
         await loadActiveTabState({ preserveSelections: true });
-        showStatus("Connected to MyDvid Companion App!", "success");
+        showStatus(t("Connected to MyDvid Companion App!"), "success");
         maybeAutoProbeOnOpen();
       } else {
         hideStatus();
@@ -698,12 +724,12 @@ async function pingNativeHost({ fromRetry = false } = {}) {
     els.hostStatusDot.classList.remove("online");
     els.hostStatusDot.classList.add("offline");
     const extId = (res && res.extensionId) || chrome.runtime.id;
-    const reason = (res && res.error) || "Native host not registered";
-    els.hostStatusDot.title = `Companion App offline — run setup.bat (ID: ${extId})`;
+    const reason = t((res && res.error) || "Native host not registered");
+    els.hostStatusDot.title = t("Companion App offline — run setup.bat (ID: {extId})", { extId });
     applyHostConnectionUI(false);
 
     if (fromRetry) {
-      showStatus(`Still not connected: ${reason} (Ext ID: ${extId})`, "error");
+      showStatus(t("Still not connected: {reason} (Ext ID: {extId})", { reason, extId }), "error");
     } else {
       hideStatus();
     }
@@ -711,16 +737,16 @@ async function pingNativeHost({ fromRetry = false } = {}) {
   } catch (err) {
     els.hostStatusDot.classList.remove("online");
     els.hostStatusDot.classList.add("offline");
-    els.hostStatusDot.title = "Companion App check failed";
+    els.hostStatusDot.title = t("Companion App check failed");
     applyHostConnectionUI(false);
     if (fromRetry) {
-      showStatus(`Connection check failed: ${err.message}`, "error");
+      showStatus(t("Connection check failed: {msg}", { msg: err.message }), "error");
     }
     return false;
   } finally {
     if (fromRetry) {
       els.retryConnectionBtn.disabled = false;
-      els.retryConnectionBtnText.textContent = "Retry Connection";
+      els.retryConnectionBtnText.textContent = t("Retry Connection");
     }
   }
 }
@@ -732,33 +758,39 @@ async function handleOpenDownloadsFolder() {
       downloadDir: userSettings.downloadDir || ""
     });
     if (res && res.ok) {
-      showStatus(`Opened folder: ${res.path}`, "info");
+      showStatus(t("Opened folder: {path}", { path: res.path }), "info");
     } else {
-      showStatus(`Could not open folder: ${(res && res.error) || "Host unavailable"}`, "error");
+      showStatus(
+        t("Could not open folder: {msg}", { msg: t((res && res.error) || "Host unavailable") }),
+        "error"
+      );
     }
   } catch (err) {
-    showStatus(`Open folder failed: ${err.message}`, "error");
+    showStatus(t("Open folder failed: {msg}", { msg: err.message }), "error");
   }
 }
 
 async function handleBrowseDownloadFolder() {
   els.browseFolderBtn.disabled = true;
   const prevLabel = els.browseFolderBtn.textContent;
-  els.browseFolderBtn.textContent = "Choosing...";
+  els.browseFolderBtn.textContent = t("Choosing...");
   try {
     const res = await chrome.runtime.sendMessage({ type: "PICK_FOLDER" });
     if (res && res.ok && !res.cancelled && res.path) {
       userSettings.downloadDir = res.path;
       updateFolderDisplay(res.path);
       await saveStoredSettings();
-      showStatus(`Download folder updated: ${res.path}`, "success");
+      showStatus(t("Download folder updated: {path}", { path: res.path }), "success");
     } else if (res && res.ok && res.cancelled) {
-      showStatus("Folder selection cancelled.", "info");
+      showStatus(t("Folder selection cancelled."), "info");
     } else {
-      showStatus(`Folder picker error: ${(res && res.error) || "Host unavailable"}`, "error");
+      showStatus(
+        t("Folder picker error: {msg}", { msg: t((res && res.error) || "Host unavailable") }),
+        "error"
+      );
     }
   } catch (err) {
-    showStatus(`Folder picker error: ${err.message}`, "error");
+    showStatus(t("Folder picker error: {msg}", { msg: err.message }), "error");
   } finally {
     els.browseFolderBtn.disabled = false;
     els.browseFolderBtn.textContent = prevLabel;
@@ -787,12 +819,12 @@ async function handleResetDownloadFolder() {
     if (res && res.ok) {
       resolvedHostDownloadDir = res.downloadDir || "";
       updateFolderDisplay("");
-      els.resetFolderBtn.textContent = "Reset \u2713";
+      els.resetFolderBtn.textContent = t("Reset \u2713");
       resetBtnFeedbackTimer = setTimeout(() => {
         resetBtnFeedbackTimer = null;
-        els.resetFolderBtn.textContent = "Reset";
+        els.resetFolderBtn.textContent = t("Reset");
       }, 1800);
-      showStatus("Settings reset to defaults", "success");
+      showStatus(t("Settings reset to defaults"), "success");
       setTimeout(() => {
         if (els.statusBanner.classList.contains("success")) {
           hideStatus();
@@ -800,12 +832,14 @@ async function handleResetDownloadFolder() {
       }, 2400);
     } else {
       showStatus(
-        `Local settings reset; host reset failed: ${(res && res.error) || "Host unavailable"}`,
+        t("Local settings reset; host reset failed: {msg}", {
+          msg: t((res && res.error) || "Host unavailable")
+        }),
         "error"
       );
     }
   } catch (err) {
-    showStatus(`Reset error: ${err.message}`, "error");
+    showStatus(t("Reset error: {msg}", { msg: err.message }), "error");
   } finally {
     els.resetFolderBtn.disabled = false;
   }
@@ -938,8 +972,10 @@ function syncQueueLimitDropdown() {
   if (!els.queueLimitMenu || !els.queueLimitSelectLabel || !els.queueLimitSelectBtn) return;
   const maxConc = sanitizeQueueMaxConcurrent(userSettings.queueMaxConcurrent);
   const match = QUEUE_LIMIT_OPTIONS.find((o) => o.value === maxConc) || QUEUE_LIMIT_OPTIONS[1];
-  els.queueLimitSelectLabel.textContent = match.label;
-  els.queueLimitSelectBtn.title = `Max concurrent downloads: ${match.label}`;
+  els.queueLimitSelectLabel.textContent = t(match.label);
+  els.queueLimitSelectBtn.title = t("Max concurrent downloads: {label}", {
+    label: t(match.label)
+  });
 
   const optionButtons = els.queueLimitMenu.querySelectorAll(".quality-option");
   optionButtons.forEach((btn, idx) => {
@@ -975,7 +1011,7 @@ function renderQueueLimitMenu() {
     optBtn.setAttribute("aria-selected", isSelected ? "true" : "false");
 
     const labelSpan = document.createElement("span");
-    labelSpan.textContent = item.label;
+    labelSpan.textContent = t(item.label);
 
     const checkSpan = document.createElement("span");
     checkSpan.className = "quality-option-check";
@@ -1068,14 +1104,20 @@ function renderQueueControlBar() {
 
   if (els.queueStatusBadge) {
     els.queueStatusBadge.textContent = pausedCount > 0
-      ? `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${pausedCount} Paused \u00B7 ${waitingCount} Waiting`
-      : `QUEUE \u00B7 ${runningCount}/${maxConc} Active \u00B7 ${waitingCount} Waiting`;
+      ? t("QUEUE \u00B7 {running}/{maxConc} Active \u00B7 {paused} Paused \u00B7 {waiting} Waiting", {
+          running: runningCount, maxConc, paused: pausedCount, waiting: waitingCount
+        })
+      : t("QUEUE \u00B7 {running}/{maxConc} Active \u00B7 {waiting} Waiting", {
+          running: runningCount, maxConc, waiting: waitingCount
+        });
   }
   if (els.queueThreadPill) {
-    els.queueThreadPill.textContent = `${actualThreads}T/vid`;
+    els.queueThreadPill.textContent = t("{threads}T/vid", { threads: actualThreads });
     els.queueThreadPill.classList.toggle("is-warning", totalConns > 16);
-    els.queueThreadPill.title =
-      `Download Threads: ${actualThreads}/video (${maxConc} \u00D7 ${actualThreads} = ${totalConns} max connections)`;
+    els.queueThreadPill.title = t(
+      "Download Threads: {actual}/video ({maxConc} \u00D7 {actual} = {total} max connections)",
+      { actual: actualThreads, maxConc, total: totalConns }
+    );
   }
   syncQueueLimitDropdown();
 }
@@ -1174,7 +1216,7 @@ function renderSingleToolRow(dotEl, pillEl, info) {
   dotEl.classList.remove("installed", "missing");
   pillEl.classList.remove("installed", "missing");
   if (!info) {
-    pillEl.textContent = "Checking...";
+    pillEl.textContent = t("Checking...");
     pillEl.title = "";
     return;
   }
@@ -1187,8 +1229,8 @@ function renderSingleToolRow(dotEl, pillEl, info) {
   } else {
     dotEl.classList.add("missing");
     pillEl.classList.add("missing");
-    pillEl.textContent = "Not detected";
-    pillEl.title = "Binary not found in PATH or config";
+    pillEl.textContent = t("Not detected");
+    pillEl.title = t("Binary not found in PATH or config");
   }
 }
 
@@ -1213,7 +1255,7 @@ async function loadToolsStatus() {
         ffmpeg: { installed: false },
         deno: { installed: false }
       });
-      setToolsStatusFeedback((res && res.error) || "Could not check tool versions.", "error");
+      setToolsStatusFeedback(t((res && res.error) || "Could not check tool versions."), "error");
     }
   } catch (err) {
     renderToolsStatus({
@@ -1221,7 +1263,7 @@ async function loadToolsStatus() {
       ffmpeg: { installed: false },
       deno: { installed: false }
     });
-    setToolsStatusFeedback(`Tool check failed: ${err.message}`, "error");
+    setToolsStatusFeedback(t("Tool check failed: {msg}", { msg: err.message }), "error");
   }
 }
 
@@ -1230,24 +1272,24 @@ async function handleUpdateTools() {
   toolsUpdateInFlight = true;
   els.updateToolsBtn.disabled = true;
   els.updateToolsBtn.classList.add("is-updating");
-  els.updateToolsBtnText.textContent = "Checking & Updating...";
-  setToolsStatusFeedback("Checking for yt-dlp, FFmpeg & Deno updates...", "info");
+  els.updateToolsBtnText.textContent = t("Checking & Updating...");
+  setToolsStatusFeedback(t("Checking for yt-dlp, FFmpeg & Deno updates..."), "info");
 
   try {
     const res = await chrome.runtime.sendMessage({ type: "UPDATE_TOOLS" });
     if (res && res.ok) {
       if (res.tools) renderToolsStatus(res.tools);
-      setToolsStatusFeedback(res.summary || "All tools are up to date", "success");
+      setToolsStatusFeedback(t(res.summary || "All tools are up to date"), "success");
     } else {
-      setToolsStatusFeedback((res && res.error) || "Tool update failed.", "error");
+      setToolsStatusFeedback(t((res && res.error) || "Tool update failed."), "error");
     }
   } catch (err) {
-    setToolsStatusFeedback(`Update error: ${err.message}`, "error");
+    setToolsStatusFeedback(t("Update error: {msg}", { msg: err.message }), "error");
   } finally {
     toolsUpdateInFlight = false;
     els.updateToolsBtn.disabled = false;
     els.updateToolsBtn.classList.remove("is-updating");
-    els.updateToolsBtnText.textContent = "Check & Update Tools";
+    els.updateToolsBtnText.textContent = t("Check & Update Tools");
   }
 }
 
@@ -1293,12 +1335,12 @@ function initExtensionUpdateUI() {
   const localVer = getLocalExtensionVersion();
   if (els.extVersionPill) {
     els.extVersionPill.textContent = `v${localVer}`;
-    els.extVersionPill.title = `Installed version v${localVer}`;
+    els.extVersionPill.title = t("Installed version v{ver}", { ver: localVer });
   }
   pendingExtUpdate = null;
-  setExtUpdateStatus("Ready to check");
+  setExtUpdateStatus(t("Ready to check"));
   if (els.checkExtUpdateBtnText) {
-    els.checkExtUpdateBtnText.textContent = "Check for Updates";
+    els.checkExtUpdateBtnText.textContent = t("Check for Updates");
   }
 }
 
@@ -1308,8 +1350,8 @@ async function checkExtensionUpdate() {
   pendingExtUpdate = null;
   els.checkExtUpdateBtn.disabled = true;
   els.checkExtUpdateBtn.classList.add("is-checking");
-  els.checkExtUpdateBtnText.textContent = "Checking...";
-  setExtUpdateStatus("Checking...", "info");
+  els.checkExtUpdateBtnText.textContent = t("Checking...");
+  setExtUpdateStatus(t("Checking..."), "info");
 
   try {
     await chrome.storage.local.set({ [LAST_UPDATE_CHECK_STORAGE_KEY]: Date.now() });
@@ -1342,26 +1384,25 @@ async function checkExtensionUpdate() {
           );
           zipUrl = (zipAsset && zipAsset.browser_download_url) || release.zipball_url || "";
         } else {
-          apiFailure = "Latest release missing tag_name.";
+          apiFailure = t("Latest release missing tag_name.");
         }
       } else {
-        apiFailure = `GitHub API HTTP ${apiRes.status}`;
+        apiFailure = t("GitHub API HTTP {status}", { status: apiRes.status });
       }
     } catch (err) {
-      apiFailure = (err && err.message) || "GitHub API unreachable";
+      apiFailure = (err && err.message) || t("GitHub API unreachable");
     }
 
     if (!remoteVersion || !zipUrl) {
       const rawRes = await fetch(`${GITHUB_RAW_MANIFEST_URL}?t=${Date.now()}`, { cache: "no-store" });
       if (!rawRes.ok) {
-        throw new Error(
-          apiFailure ? `${apiFailure}; fallback HTTP ${rawRes.status}` : `Fallback HTTP ${rawRes.status}`
-        );
+        const fallbackMsg = t("fallback HTTP {status}", { status: rawRes.status });
+        throw new Error(apiFailure ? `${apiFailure}; ${fallbackMsg}` : t("Fallback HTTP {status}", { status: rawRes.status }));
       }
       const manifestData = await rawRes.json();
       const fallbackVer = String((manifestData && manifestData.version) || "").replace(/^v/i, "").trim();
       if (!fallbackVer) {
-        throw new Error("Remote manifest.json missing version.");
+        throw new Error(t("Remote manifest.json missing version."));
       }
       remoteVersion = fallbackVer;
       zipUrl = GITHUB_MAIN_ZIP_URL;
@@ -1369,17 +1410,17 @@ async function checkExtensionUpdate() {
 
     if (compareSemver(remoteVersion, localVer) > 0) {
       pendingExtUpdate = { version: remoteVersion, zipUrl };
-      setExtUpdateStatus(`Update available: v${remoteVersion}`, "info");
-      els.checkExtUpdateBtnText.textContent = "Install Update";
+      setExtUpdateStatus(t("Update available: v{ver}", { ver: remoteVersion }), "info");
+      els.checkExtUpdateBtnText.textContent = t("Install Update");
     } else {
       pendingExtUpdate = null;
-      setExtUpdateStatus(`Up to date (v${localVer})`, "success");
-      els.checkExtUpdateBtnText.textContent = "Check for Updates";
+      setExtUpdateStatus(t("Up to date (v{ver})", { ver: localVer }), "success");
+      els.checkExtUpdateBtnText.textContent = t("Check for Updates");
     }
   } catch (err) {
     pendingExtUpdate = null;
-    setExtUpdateStatus(`Check failed: ${(err && err.message) || String(err)}`, "error");
-    els.checkExtUpdateBtnText.textContent = "Check for Updates";
+    setExtUpdateStatus(t("Check failed: {msg}", { msg: (err && err.message) || String(err) }), "error");
+    els.checkExtUpdateBtnText.textContent = t("Check for Updates");
   } finally {
     extUpdateBusy = false;
     els.checkExtUpdateBtn.disabled = false;
@@ -1392,8 +1433,8 @@ async function installExtensionUpdate() {
   extUpdateBusy = true;
   els.checkExtUpdateBtn.disabled = true;
   els.checkExtUpdateBtn.classList.add("is-checking");
-  els.checkExtUpdateBtnText.textContent = "Installing...";
-  setExtUpdateStatus("Downloading & installing update...", "info");
+  els.checkExtUpdateBtnText.textContent = t("Installing...");
+  setExtUpdateStatus(t("Downloading & installing update..."), "info");
 
   let reloading = false;
   try {
@@ -1404,19 +1445,25 @@ async function installExtensionUpdate() {
 
     if (res && res.ok) {
       reloading = true;
-      setExtUpdateStatus("Update installed! Reloading...", "success");
-      els.checkExtUpdateBtnText.textContent = "Reloading...";
+      setExtUpdateStatus(t("Update installed! Reloading..."), "success");
+      els.checkExtUpdateBtnText.textContent = t("Reloading...");
       setTimeout(() => {
         chrome.runtime.reload();
       }, 1000);
       return;
     }
 
-    setExtUpdateStatus(`Install failed: ${(res && res.error) || "Unknown error"}`, "error");
-    els.checkExtUpdateBtnText.textContent = "Install Update";
+    setExtUpdateStatus(
+      t("Install failed: {msg}", { msg: t((res && res.error) || "Unknown error") }),
+      "error"
+    );
+    els.checkExtUpdateBtnText.textContent = t("Install Update");
   } catch (err) {
-    setExtUpdateStatus(`Install error: ${(err && err.message) || String(err)}`, "error");
-    els.checkExtUpdateBtnText.textContent = "Install Update";
+    setExtUpdateStatus(
+      t("Install error: {msg}", { msg: t((err && err.message) || String(err)) }),
+      "error"
+    );
+    els.checkExtUpdateBtnText.textContent = t("Install Update");
   } finally {
     if (!reloading) {
       extUpdateBusy = false;
@@ -1552,7 +1599,7 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
     (isYouTubeDomainUrl(activeTab.url || "") || isYouTubeDomainUrl(resolvedPageUrl || ""))
   ) {
     if (!auto) {
-      showStatus(CWS_YOUTUBE_POLICY_NOTICE, "error");
+      showStatus(t(CWS_YOUTUBE_POLICY_NOTICE), "error");
     }
     return;
   }
@@ -1593,7 +1640,7 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
   els.probeQualitiesBtn.disabled = true;
   els.probeQualitiesBtn.classList.add("spinning");
   if (!auto) {
-    showStatus("Probing available video resolutions via yt-dlp...", "info");
+    showStatus(t("Probing available video resolutions via yt-dlp..."), "info");
   }
 
   try {
@@ -1620,21 +1667,28 @@ async function probeSiteQualities({ auto = false, forceRefresh = true } = {}) {
       setProbingState(false);
       populateQualityOptions(response.heights, { preserveCurrentSelection: true });
       if (!auto) {
+        const count = response.heights.length;
         showStatus(
-          `Synced ${response.heights.length} resolution${response.heights.length > 1 ? "s" : ""}: ${response.heights.map((h) => `${h}p`).join(", ")}`,
+          t(count > 1 ? "Synced {count} resolutions: {list}" : "Synced {count} resolution: {list}", {
+            count,
+            list: response.heights.map((h) => `${h}p`).join(", ")
+          }),
           "success"
         );
       }
     } else if (response && response.ok) {
       if (!auto) {
-        showStatus("No distinct video height tiers reported by extractor; keeping standard presets.", "info");
+        showStatus(t("No distinct video height tiers reported by extractor; keeping standard presets."), "info");
       }
     } else if (!auto) {
-      showStatus(`Resolution probe failed: ${(response && response.error) || "Unknown error"}`, "error");
+      showStatus(
+        t("Resolution probe failed: {msg}", { msg: t((response && response.error) || "Unknown error") }),
+        "error"
+      );
     }
   } catch (err) {
     if (!auto && seq === activeProbeSeq) {
-      showStatus(`Probe error: ${err.message}`, "error");
+      showStatus(t("Probe error: {msg}", { msg: err.message }), "error");
     }
   } finally {
     if (seq === activeProbeSeq) {
@@ -1674,27 +1728,28 @@ function removeJobCardFromUI(card) {
 function formatJobStatusLabel(status) {
   switch (String(status || "").toLowerCase()) {
     case "starting":
-      return "Starting...";
+      return t("Starting...");
     case "downloading":
-      return "Downloading";
+      return t("Downloading");
     case "merging":
-      return "Merging...";
+      return t("Merging...");
     case "completed":
-      return "Completed";
+      return t("Completed");
     case "failed":
-      return "Failed";
+      return t("Failed");
     case "paused_offline":
-      return "Paused \u00B7 Offline";
+      return t("Paused \u00B7 Offline");
     case "cancelled":
-      return "Cancelled";
+      return t("Cancelled");
     default:
-      return "Starting...";
+      return t("Starting...");
   }
 }
 
 function formatJobQualityTag(rawQuality) {
   const q = String(rawQuality || "best").trim();
-  if (!q || q.toLowerCase() === "best") return "AUTO";
+  if (!q || q.toLowerCase() === "best") return t("AUTO");
+  if (q.toLowerCase() === "variant_locked") return t("VARIANT_LOCKED");
   return q.toUpperCase();
 }
 
@@ -1718,8 +1773,8 @@ function buildJobCardElement(jobId) {
   const resumeBtn = document.createElement("button");
   resumeBtn.type = "button";
   resumeBtn.className = "job-resume-btn";
-  resumeBtn.title = "Resume download";
-  resumeBtn.setAttribute("aria-label", "Resume download");
+  resumeBtn.title = t("Resume download");
+  resumeBtn.setAttribute("aria-label", t("Resume download"));
   resumeBtn.textContent = "\u21BB";
   resumeBtn.hidden = true;
   resumeBtn.addEventListener("click", async (event) => {
@@ -1743,21 +1798,24 @@ function buildJobCardElement(jobId) {
       } else {
         resumeBtn.disabled = false;
         cancelBtn.disabled = false;
-        showStatus(`Resume failed: ${(res && res.error) || "Could not resume job."}`, "error");
+        showStatus(
+          t("Resume failed: {msg}", { msg: t((res && res.error) || "Could not resume job.") }),
+          "error"
+        );
       }
     } catch (err) {
       card.dataset.actionInFlight = "";
       resumeBtn.disabled = false;
       cancelBtn.disabled = false;
-      showStatus(`Resume failed: ${err.message}`, "error");
+      showStatus(t("Resume failed: {msg}", { msg: err.message }), "error");
     }
   });
 
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "job-cancel-btn";
-  cancelBtn.title = "Cancel download";
-  cancelBtn.setAttribute("aria-label", "Cancel download");
+  cancelBtn.title = t("Cancel download");
+  cancelBtn.setAttribute("aria-label", t("Cancel download"));
   cancelBtn.textContent = "\u2715";
   cancelBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
@@ -1803,10 +1861,13 @@ function buildJobCardElement(jobId) {
         finalPath: card.dataset.finalPath || ""
       });
       if (!res || !res.ok) {
-        showStatus(`Could not open folder: ${(res && res.error) || "Host unavailable"}`, "error");
+        showStatus(
+          t("Could not open folder: {msg}", { msg: t((res && res.error) || "Host unavailable") }),
+          "error"
+        );
       }
     } catch (err) {
-      showStatus(`Open folder failed: ${err.message}`, "error");
+      showStatus(t("Open folder failed: {msg}", { msg: err.message }), "error");
     }
   });
 
@@ -1860,7 +1921,7 @@ function updateJobCardElement(card, job) {
   card.dataset.jobStatus = status;
   card.dataset.finalPath = String(job.final_path || "").trim();
   card.dataset.downloadDir = String(job.download_dir || "").trim();
-  card.title = status === "completed" ? "Click to reveal file in Explorer" : "";
+  card.title = status === "completed" ? t("Click to reveal file in Explorer") : "";
 
   const titleEl = card.querySelector(".job-title");
   const qualityEl = card.querySelector(".job-quality-tag");
@@ -1871,7 +1932,7 @@ function updateJobCardElement(card, job) {
   const metricsEl = card.querySelector(".job-metrics");
   const errorEl = card.querySelector(".job-error-text");
 
-  const titleText = String(job.title || "Video").trim() || "Video";
+  const titleText = String(job.title || t("Video")).trim() || t("Video");
   titleEl.textContent = titleText;
   titleEl.title = titleText;
 
@@ -1881,17 +1942,17 @@ function updateJobCardElement(card, job) {
   const inFlight = card.dataset.actionInFlight === "1";
   if (resumeBtn) {
     resumeBtn.hidden = !isResumable;
-    resumeBtn.title = status === "paused_offline" ? "Resume download" : "Retry / Resume download";
+    resumeBtn.title = status === "paused_offline" ? t("Resume download") : t("Retry / Resume download");
     resumeBtn.setAttribute("aria-label", resumeBtn.title);
     resumeBtn.disabled = inFlight;
   }
 
   cancelBtn.hidden = false;
   cancelBtn.title = isActive
-    ? "Cancel download"
+    ? t("Cancel download")
     : isResumable
-      ? "Remove & delete partial files"
-      : "Dismiss";
+      ? t("Remove & delete partial files")
+      : t("Dismiss");
   cancelBtn.setAttribute("aria-label", cancelBtn.title);
   cancelBtn.disabled = inFlight;
 
@@ -1905,7 +1966,7 @@ function updateJobCardElement(card, job) {
     metricParts.push(String(job.speed));
   }
   if (isActive && job.eta) {
-    metricParts.push(`ETA ${job.eta}`);
+    metricParts.push(t("ETA {eta}", { eta: job.eta }));
   }
   if (!isActive && job.size) {
     metricParts.push(String(job.size));
@@ -1913,14 +1974,14 @@ function updateJobCardElement(card, job) {
   metricsEl.textContent = metricParts.join(" \u2022 ");
 
   if (status === "paused_offline") {
-    const pausedMsg = "Waiting for internet \u2014 partial data saved";
+    const pausedMsg = t("Waiting for internet \u2014 partial data saved");
     errorEl.hidden = false;
     errorEl.textContent = pausedMsg;
     errorEl.title = String(job.error || pausedMsg);
   } else if (status === "failed" && job.error) {
     errorEl.hidden = false;
-    errorEl.textContent = String(job.error);
-    errorEl.title = String(job.error);
+    errorEl.textContent = t(String(job.error));
+    errorEl.title = t(String(job.error));
   } else {
     errorEl.hidden = true;
     errorEl.textContent = "";
@@ -1947,8 +2008,8 @@ function buildQueuedJobCardElement(queueId) {
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "job-cancel-btn";
-  cancelBtn.title = "Remove from queue";
-  cancelBtn.setAttribute("aria-label", "Remove from queue");
+  cancelBtn.title = t("Remove from queue");
+  cancelBtn.setAttribute("aria-label", t("Remove from queue"));
   cancelBtn.textContent = "\u2715";
   cancelBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
@@ -1999,13 +2060,13 @@ function updateQueuedJobCardElement(card, item, position) {
   const statusEl = card.querySelector(".job-status-label");
   const metricsEl = card.querySelector(".job-metrics");
 
-  const titleText = String((item && item.titleHint) || "Queued Video").trim() || "Queued Video";
+  const titleText = String((item && item.titleHint) || t("Queued Video")).trim() || t("Queued Video");
   titleEl.textContent = titleText;
   titleEl.title = titleText;
   qualityEl.textContent = formatJobQualityTag(item && item.quality);
   cancelBtn.disabled = false;
-  statusEl.textContent = `Queued (#${position})`;
-  metricsEl.textContent = "Waiting for slot";
+  statusEl.textContent = t("Queued (#{pos})", { pos: position });
+  metricsEl.textContent = t("Waiting for slot");
 }
 
 function renderDownloadsAndQueue() {
@@ -2226,14 +2287,14 @@ async function triggerDownload({
   if (!activeTab || !targetUrl) return;
 
   if (IS_CWS_BUILD && (isYouTubeDomainUrl(activeTab.url || "") || isYouTubeDomainUrl(targetUrl, { includeCdn: true }))) {
-    showStatus(CWS_YOUTUBE_POLICY_NOTICE, "error");
+    showStatus(t(CWS_YOUTUBE_POLICY_NOTICE), "error");
     return;
   }
 
   const originalLabel = btn ? btn.textContent : "";
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Launching...";
+    btn.textContent = t("Launching...");
   }
 
   try {
@@ -2283,7 +2344,7 @@ async function triggerDownload({
     if (response && response.ok) {
       const displayQual =
         effectiveQuality === "variant_locked"
-          ? variantResolution || "LOCKED VARIANT"
+          ? variantResolution || t("LOCKED VARIANT")
           : effectiveQuality.toUpperCase();
       if (response.queued) {
         if (Array.isArray(response.queuedJobs)) {
@@ -2291,7 +2352,7 @@ async function triggerDownload({
         }
         renderDownloadsAndQueue();
         showStatus(
-          `Queued (#${response.position || 1}) \u2014 ${displayQual}.`,
+          t("Queued (#{pos}) \u2014 {qual}.", { pos: response.position || 1, qual: displayQual }),
           "info"
         );
         void fetchQueueState();
@@ -2299,7 +2360,11 @@ async function triggerDownload({
       } else {
         const shownThreads = response.effectiveThreads || selectedThreads;
         showStatus(
-          `Download started (${displayQual} • ${shownThreads}T${sendCookies ? " + Cookies" : ""}).`,
+          t("Download started ({qual} \u2022 {threads}T{cookies}).", {
+            qual: displayQual,
+            threads: shownThreads,
+            cookies: sendCookies ? t(" + Cookies") : ""
+          }),
           "success"
         );
         void fetchActiveJobs();
@@ -2315,12 +2380,15 @@ async function triggerDownload({
     } else {
       const extId = (response && response.extensionId) || chrome.runtime.id;
       showStatus(
-        `Launch failed: ${(response && response.error) || "Unknown error"} (Ext ID: ${extId})`,
+        t("Launch failed: {msg} (Ext ID: {extId})", {
+          msg: t((response && response.error) || "Unknown error"),
+          extId
+        }),
         "error"
       );
     }
   } catch (err) {
-    showStatus(`Unexpected error: ${err.message}`, "error");
+    showStatus(t("Unexpected error: {msg}", { msg: err.message }), "error");
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -2329,7 +2397,37 @@ async function triggerDownload({
   }
 }
 
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below (e.g. clipboard permission denied).
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function createStreamCard(s, index = -1) {
+  const wrap = document.createElement("div");
+  wrap.className = "stream-card-wrap";
+
   const row = document.createElement("div");
   const isMaster = isMasterPlaylist(s);
   const isRecommended = index === 0 && isMaster;
@@ -2344,20 +2442,20 @@ function createStreamCard(s, index = -1) {
   const roleBadge = document.createElement("span");
   if (isMaster) {
     roleBadge.className = "mode-badge mode-master";
-    roleBadge.textContent = "MASTER";
-    roleBadge.title = "Master Playlist — multi-quality stream (uses selected Quality dropdown)";
+    roleBadge.textContent = t("MASTER");
+    roleBadge.title = t("Master Playlist — multi-quality stream (uses selected Quality dropdown)");
   } else if (s.role === "audio") {
     roleBadge.className = "mode-badge mode-audio";
-    roleBadge.textContent = `${s.protocol} AUDIO`;
-    roleBadge.title = "Audio-only rendition sub-playlist";
+    roleBadge.textContent = t("{protocol} AUDIO", { protocol: s.protocol });
+    roleBadge.title = t("Audio-only rendition sub-playlist");
   } else if (s.role === "variant" || parseStreamHeight(s) > 0) {
     roleBadge.className = "mode-badge mode-variant";
-    roleBadge.textContent = `${s.protocol} VARIANT`;
-    roleBadge.title = "Single-resolution variant stream (locks to this stream's detected resolution)";
+    roleBadge.textContent = t("{protocol} VARIANT", { protocol: s.protocol });
+    roleBadge.title = t("Single-resolution variant stream (locks to this stream's detected resolution)");
   } else {
     roleBadge.className = "mode-badge mode-variant";
-    roleBadge.textContent = `${s.protocol} STREAM`;
-    roleBadge.title = "Captured stream playlist";
+    roleBadge.textContent = t("{protocol} STREAM", { protocol: s.protocol });
+    roleBadge.title = t("Captured stream playlist");
   }
   badges.appendChild(roleBadge);
 
@@ -2365,9 +2463,11 @@ function createStreamCard(s, index = -1) {
     const resPill = document.createElement("span");
     resPill.className = "res-pill";
     resPill.textContent = s.availableHeights.length > 1
-      ? `Up to ${s.availableHeights[0]}p`
-      : `${s.availableHeights[0]}P`;
-    resPill.title = `Available in manifest: ${s.availableHeights.map((h) => `${h}p`).join(", ")}`;
+      ? t("Up to {h}p", { h: s.availableHeights[0] })
+      : t("{h}P", { h: s.availableHeights[0] });
+    resPill.title = t("Available in manifest: {list}", {
+      list: s.availableHeights.map((h) => `${h}p`).join(", ")
+    });
     badges.appendChild(resPill);
   } else if (s.resolutionHint) {
     const resPill = document.createElement("span");
@@ -2392,10 +2492,27 @@ function createStreamCard(s, index = -1) {
   const detectedHeight = !isMaster ? parseStreamHeight(s) : 0;
   const variantResHint = isMaster ? "" : (detectedHeight > 0 ? `${detectedHeight}p` : (s.resolutionHint || ""));
 
+  const actions = document.createElement("div");
+  actions.className = "stream-actions";
+
+  const streamUrl = String(s.url || "");
+
+  const expandBtn = document.createElement("button");
+  expandBtn.type = "button";
+  expandBtn.className = "stream-expand-btn";
+  expandBtn.setAttribute("aria-expanded", "false");
+  expandBtn.setAttribute("aria-label", t("Expand link"));
+  expandBtn.title = t("Expand link");
+  const chevron = document.createElement("span");
+  chevron.className = "stream-chevron";
+  chevron.setAttribute("aria-hidden", "true");
+  chevron.textContent = "\u25B8";
+  expandBtn.appendChild(chevron);
+
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "dl-stream-btn";
-  btn.textContent = "Download";
+  btn.textContent = t("Download");
   btn.addEventListener("click", () =>
     triggerDownload({
       mode: "stream",
@@ -2411,9 +2528,58 @@ function createStreamCard(s, index = -1) {
     })
   );
 
+  const urlPanel = document.createElement("div");
+  urlPanel.className = "stream-url-panel";
+  urlPanel.hidden = true;
+
+  const urlText = document.createElement("div");
+  urlText.className = "stream-url-text";
+  urlText.textContent = streamUrl;
+  urlText.title = streamUrl;
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "stream-copy-btn";
+  copyBtn.textContent = t("Copy link");
+  copyBtn.title = t("Copy link");
+  copyBtn.setAttribute("aria-label", t("Copy link"));
+  let copyFeedbackTimer = null;
+  copyBtn.addEventListener("click", async () => {
+    const ok = await copyTextToClipboard(streamUrl);
+    copyBtn.textContent = t(ok ? "Copied!" : "Copy failed");
+    copyBtn.classList.toggle("is-copied", ok);
+    if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => {
+      copyBtn.textContent = t("Copy link");
+      copyBtn.title = t("Copy link");
+      copyBtn.setAttribute("aria-label", t("Copy link"));
+      copyBtn.classList.remove("is-copied");
+      copyFeedbackTimer = null;
+    }, 1600);
+  });
+
+  urlPanel.appendChild(urlText);
+  urlPanel.appendChild(copyBtn);
+
+  expandBtn.addEventListener("click", () => {
+    const expanded = expandBtn.getAttribute("aria-expanded") === "true";
+    const next = !expanded;
+    expandBtn.setAttribute("aria-expanded", String(next));
+    expandBtn.classList.toggle("is-expanded", next);
+    expandBtn.title = t(next ? "Collapse link" : "Expand link");
+    expandBtn.setAttribute("aria-label", expandBtn.title);
+    wrap.classList.toggle("is-open", next);
+    urlPanel.hidden = !next;
+  });
+
+  actions.appendChild(expandBtn);
+  actions.appendChild(btn);
+
   row.appendChild(meta);
-  row.appendChild(btn);
-  return row;
+  row.appendChild(actions);
+  wrap.appendChild(row);
+  wrap.appendChild(urlPanel);
+  return wrap;
 }
 
 function renderStreams(streams) {
@@ -2421,7 +2587,7 @@ function renderStreams(streams) {
   if (!streams || streams.length === 0) {
     els.streamsSection.hidden = true;
     els.clearStreamsBtn.hidden = true;
-    els.platformBadge.textContent = "PAGE EXTRACTOR";
+    els.platformBadge.textContent = t("PAGE EXTRACTOR");
     return;
   }
 
@@ -2429,14 +2595,14 @@ function renderStreams(streams) {
 
   els.streamsSection.hidden = false;
   els.clearStreamsBtn.hidden = !isHostConnected;
-  els.streamsHeadingText.textContent = "OPTION 1 · DETECTED STREAMS";
-  els.platformBadge.textContent = "OPTION 2 · PAGE EXTRACTOR";
+  els.streamsHeadingText.textContent = t("OPTION 1 · DETECTED STREAMS");
+  els.platformBadge.textContent = t("OPTION 2 · PAGE EXTRACTOR");
 
   const masterStreams = sortedStreams.filter((s) => isMasterPlaylist(s));
 
   if (masterStreams.length > 0) {
     els.streamCountBadge.className = "badge badge-recommended";
-    els.streamCountBadge.textContent = "RECOMMENDED";
+    els.streamCountBadge.textContent = t("RECOMMENDED");
   } else {
     els.streamCountBadge.className = "stream-count";
     els.streamCountBadge.textContent = String(sortedStreams.length);
@@ -2487,18 +2653,18 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
     renderStreams([]);
 
     const cleanYtTitle = String(activeTab.title || activeTab.url).replace(/\s+/g, " ").trim();
-    els.platformBadge.textContent = "PAGE EXTRACTOR";
+    els.platformBadge.textContent = t("PAGE EXTRACTOR");
     els.pageHostLabel.textContent = `YOUTUBE • ${parsedTabUrl.hostname}`;
     els.pageTitleLabel.textContent = cleanYtTitle;
     els.pageTitleLabel.title = cleanYtTitle;
-    els.policyNotice.textContent = CWS_YOUTUBE_POLICY_NOTICE;
+    els.policyNotice.textContent = t(CWS_YOUTUBE_POLICY_NOTICE);
     els.policyNotice.hidden = false;
 
     els.extractorSection.hidden = false;
     els.downloadPageBtn.className = "extractor-btn";
-    els.downloadPageBtnText.textContent = "Download Disabled (Store Edition)";
+    els.downloadPageBtnText.textContent = t("Download Disabled (Store Edition)");
     els.downloadPageBtn.disabled = true;
-    els.downloadPageBtn.title = CWS_YOUTUBE_POLICY_NOTICE;
+    els.downloadPageBtn.title = t(CWS_YOUTUBE_POLICY_NOTICE);
     closeQualityMenu();
     els.qualitySelectBtn.disabled = true;
     els.probeQualitiesBtn.disabled = true;
@@ -2525,7 +2691,9 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
 
   const cleanTitle = String(activeTab.title || activeTab.url).replace(/\s+/g, " ").trim();
   const platformLabel = detectPlatformLabel(activeTab.url);
-  els.platformBadge.textContent = streams.length > 0 ? "OPTION 2 · PAGE EXTRACTOR" : "PAGE EXTRACTOR";
+  els.platformBadge.textContent = streams.length > 0
+    ? t("OPTION 2 · PAGE EXTRACTOR")
+    : t("PAGE EXTRACTOR");
   els.pageHostLabel.textContent =
     platformLabel !== "PAGE EXTRACTOR"
       ? `${platformLabel} • ${parsedTabUrl.hostname}`
@@ -2539,14 +2707,17 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
       resolvedPageUrl = discovered;
       els.feedWarning.hidden = false;
       try {
-        els.feedWarning.textContent = `Detected visible post link: ${new URL(discovered).pathname}`;
+        els.feedWarning.textContent = t("Detected visible post link: {path}", {
+          path: new URL(discovered).pathname
+        });
       } catch {
-        els.feedWarning.textContent = `Detected visible post link: ${discovered}`;
+        els.feedWarning.textContent = t("Detected visible post link: {path}", { path: discovered });
       }
     } else {
       els.feedWarning.hidden = false;
-      els.feedWarning.textContent =
-        "You are on a main feed URL. Open a specific post/reel/video permalink first so yt-dlp knows which video to grab.";
+      els.feedWarning.textContent = t(
+        "You are on a main feed URL. Open a specific post/reel/video permalink first so yt-dlp knows which video to grab."
+      );
     }
   }
 
@@ -2575,11 +2746,13 @@ async function loadActiveTabState({ preserveSelections = false } = {}) {
   els.extractorSection.hidden = false;
   els.downloadPageBtn.className = "extractor-btn";
   els.downloadPageBtnText.textContent = extractorPriority
-    ? "Download Video (Extractor)"
-    : "Download Page Video";
+    ? t("Download Video (Extractor)")
+    : t("Download Page Video");
 }
 
 async function initPopup() {
+  await loadLanguagePreference();
+  applyI18n(document);
   await loadStoredSettings();
   populateQualityOptions([]);
   renderQueueLimitMenu();
@@ -2596,6 +2769,9 @@ async function initPopup() {
     }
   });
   els.closeSettingsBtn.addEventListener("click", () => setSettingsOpen(false));
+  if (els.languageSelect) {
+    els.languageSelect.addEventListener("change", handleLanguageChange);
+  }
   els.browseFolderBtn.addEventListener("click", handleBrowseDownloadFolder);
   els.resetFolderBtn.addEventListener("click", handleResetDownloadFolder);
   els.openFolderOnFinishCheckbox.addEventListener("change", handleOpenFolderOnFinishToggle);
@@ -2769,9 +2945,9 @@ async function initPopup() {
     renderStreams([]);
     els.extractorSection.hidden = false;
     els.platformBadge.className = "mode-badge mode-extractor";
-    els.platformBadge.textContent = "PAGE EXTRACTOR";
+    els.platformBadge.textContent = t("PAGE EXTRACTOR");
     els.downloadPageBtn.className = "extractor-btn";
-    els.downloadPageBtnText.textContent = "Download Page Video";
+    els.downloadPageBtnText.textContent = t("Download Page Video");
     maybeAutoProbeOnOpen();
   });
 
@@ -2817,10 +2993,20 @@ async function initPopup() {
   void fetchQueueState();
   void fetchActiveJobs();
   maybeAutoProbeOnOpen();
+
+  // Keep the Settings drawer open across a language-switch reload
+  try {
+    if (sessionStorage.getItem("mydvidReopenSettings") === "1") {
+      setSettingsOpen(true);
+    }
+    sessionStorage.removeItem("mydvidReopenSettings");
+  } catch {
+    // ignore sessionStorage errors
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () =>
   initPopup().catch((err) => {
-    showStatus(`Initialization error: ${err && err.message ? err.message : String(err)}`, "error");
+    showStatus(t("Initialization error: {msg}", { msg: err && err.message ? err.message : String(err) }), "error");
   })
 );

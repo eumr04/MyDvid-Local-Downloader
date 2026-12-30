@@ -65,6 +65,71 @@ DEFAULT_THREADS = 8
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
+def is_chinese_system_locale() -> bool:
+    """Return True when the Windows UI / system locale is Chinese."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # Prefer modern Windows MUI API GetUserPreferredUILanguages (BCP 47 tags)
+            MUI_LANGUAGE_NAME = 0x8
+            ERROR_INSUFFICIENT_BUFFER = 122
+            num_langs = ctypes.c_uint32(0)
+            buf_len = ctypes.c_uint32(0)
+            fn = kernel32.GetUserPreferredUILanguages
+            fn.argtypes = [
+                ctypes.c_uint32,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+            ]
+            fn.restype = ctypes.c_int
+            ok = fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), None, ctypes.byref(buf_len))
+            if (ok or ctypes.get_last_error() == ERROR_INSUFFICIENT_BUFFER) and buf_len.value > 0:
+                for _ in range(2):
+                    buf = ctypes.create_unicode_buffer(buf_len.value)
+                    if fn(MUI_LANGUAGE_NAME, ctypes.byref(num_langs), ctypes.byref(buf), ctypes.byref(buf_len)):
+                        langs = [item for item in buf[:buf_len.value].split("\x00") if item]
+                        if langs:
+                            return langs[0].lower().startswith("zh")
+                        break
+                    if ctypes.get_last_error() != ERROR_INSUFFICIENT_BUFFER or buf_len.value == 0:
+                        break
+        except Exception:
+            pass
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_default = kernel32.GetUserDefaultUILanguage
+            get_default.argtypes = []
+            get_default.restype = ctypes.c_uint16
+            lang_id = int(get_default())
+            if lang_id:
+                # Windows primary language ID 0x04 = Chinese (zh-CN, zh-TW, zh-HK, zh-SG, zh-MO)
+                return (lang_id & 0x03FF) == 0x04
+        except Exception:
+            pass
+    try:
+        import locale
+        loc = locale.getlocale()[0] or ""
+        if loc.lower().startswith("zh"):
+            return True
+    except Exception:
+        pass
+    for var in ("LANG", "LC_ALL", "LC_MESSAGES"):
+        if os.environ.get(var, "").lower().startswith("zh"):
+            return True
+    return False
+
+
+ZH_LOCALE = is_chinese_system_locale()
+
+
+def L(zh: str, en: str) -> str:
+    """Return the localized message for the current Windows UI language."""
+    return zh if ZH_LOCALE else en
+
+
 # ---------------------------------------------------------------------------
 # Binary Native Messaging Framing
 # ---------------------------------------------------------------------------
@@ -86,19 +151,19 @@ def read_native_message() -> dict[str, Any] | None:
     if not raw_len:
         return None
     if len(raw_len) < 4:
-        raise ValueError("Incomplete 4-byte Native Messaging length header.")
+        raise ValueError(L("原生消息长度头不完整（不足 4 字节）。", "Incomplete 4-byte Native Messaging length header."))
 
     msg_len = struct.unpack("<I", raw_len)[0]
     if msg_len == 0 or msg_len > MAX_MESSAGE_BYTES:
-        raise ValueError(f"Invalid Native Messaging payload size: {msg_len} bytes.")
+        raise ValueError(L(f"无效的原生消息负载大小：{msg_len} 字节。", f"Invalid Native Messaging payload size: {msg_len} bytes."))
 
     payload_bytes = read_exact(sys.stdin.buffer, msg_len)
     if len(payload_bytes) < msg_len:
-        raise ValueError("Truncated Native Messaging JSON payload.")
+        raise ValueError(L("原生消息 JSON 负载被截断。", "Truncated Native Messaging JSON payload."))
 
     data = json.loads(payload_bytes.decode("utf-8"))
     if not isinstance(data, dict):
-        raise ValueError("Expected JSON object payload.")
+        raise ValueError(L("原生消息负载应为 JSON 对象。", "Expected JSON object payload."))
     return data
 
 
@@ -144,33 +209,33 @@ def validate_directory_path(raw_path: Any, allow_empty: bool = False) -> str:
     if not isinstance(raw_path, str) or not raw_path.strip():
         if allow_empty:
             return ""
-        raise ValueError("Missing directory path.")
+        raise ValueError(L("缺少目录路径。", "Missing directory path."))
     cleaned = CONTROL_CHARS_RE.sub("", raw_path).strip()
     if not cleaned:
         if allow_empty:
             return ""
-        raise ValueError("Directory path is empty after sanitization.")
+        raise ValueError(L("目录路径清理后为空。", "Directory path is empty after sanitization."))
     if len(cleaned) > 4096:
-        raise ValueError("Directory path exceeds maximum length.")
+        raise ValueError(L("目录路径超过最大长度。", "Directory path exceeds maximum length."))
     if cleaned.startswith("-"):
-        raise ValueError("Rejected directory path starting with '-'.")
+        raise ValueError(L("拒绝以 '-' 开头的目录路径。", "Rejected directory path starting with '-'."))
     expanded = os.path.expandvars(os.path.expanduser(cleaned))
     if "%" in expanded:
-        raise ValueError(f"Unexpanded environment variable in directory path: {cleaned!r}")
+        raise ValueError(L(f"目录路径中存在未展开的环境变量：{cleaned!r}", f"Unexpanded environment variable in directory path: {cleaned!r}"))
     normalized = os.path.abspath(expanded)
 
     if os.name == "nt":
         drive, tail = os.path.splitdrive(normalized)
         if not drive:
-            raise ValueError("Directory path must include a valid Windows drive or UNC root.")
+            raise ValueError(L("目录路径必须包含有效的 Windows 盘符或 UNC 根路径。", "Directory path must include a valid Windows drive or UNC root."))
         for part in re.split(r"[\\/]+", tail):
             if not part:
                 continue
             if ILLEGAL_WIN_SEGMENT_CHARS_RE.search(part):
-                raise ValueError(f"Directory path contains invalid character in segment {part!r}.")
+                raise ValueError(L(f"目录路径段 {part!r} 包含非法字符。", f"Directory path contains invalid character in segment {part!r}."))
             stem = part.split(".")[0].upper()
             if stem in RESERVED_WIN_NAMES:
-                raise ValueError(f"Directory path uses reserved Windows device name {part!r}.")
+                raise ValueError(L(f"目录路径使用了 Windows 保留设备名 {part!r}。", f"Directory path uses reserved Windows device name {part!r}."))
 
     return normalized
 
@@ -184,7 +249,7 @@ def ensure_not_internal_dir(target_dir: str, cfg: dict[str, Any]) -> None:
     local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
     internal_root = os.path.normcase(os.path.abspath(os.path.join(local_app_data, "MyDvidExt")))
     if norm_target == staging_abs or norm_target == internal_root or norm_target.startswith(internal_root + os.sep):
-        raise ValueError("Download folder cannot be set inside MyDvidExt internal staging/cache directories.")
+        raise ValueError(L("下载文件夹不能设置在 MyDvidExt 内部暂存/缓存目录中。", "Download folder cannot be set inside MyDvidExt internal staging/cache directories."))
 
 
 def resolve_download_dir(cfg: dict[str, Any], override_dir: Any = None) -> str:
@@ -316,19 +381,19 @@ def validate_http_url(raw_url: Any, allow_empty: bool = False) -> str:
     if not isinstance(raw_url, str) or not raw_url.strip():
         if allow_empty:
             return ""
-        raise ValueError("Missing target URL.")
+        raise ValueError(L("缺少目标 URL。", "Missing target URL."))
 
     cleaned = CONTROL_CHARS_RE.sub("", raw_url).strip()
     if len(cleaned) > 8192:
-        raise ValueError("URL exceeds maximum allowed length (8192 chars).")
+        raise ValueError(L("URL 超过最大允许长度（8192 字符）。", "URL exceeds maximum allowed length (8192 chars)."))
     if cleaned.startswith("-"):
-        raise ValueError("Rejected URL starting with '-' (CLI option injection guard).")
+        raise ValueError(L("拒绝以 '-' 开头的 URL（防止命令行参数注入）。", "Rejected URL starting with '-' (CLI option injection guard)."))
 
     parsed = urllib.parse.urlsplit(cleaned)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         if allow_empty:
             return ""
-        raise ValueError(f"Unsupported or malformed URL scheme: {parsed.scheme!r}")
+        raise ValueError(L(f"不支持或格式错误的 URL 协议：{parsed.scheme!r}", f"Unsupported or malformed URL scheme: {parsed.scheme!r}"))
 
     return cleaned
 
@@ -371,9 +436,9 @@ def validate_threads(raw_threads: Any) -> int:
     if raw_threads is None:
         return DEFAULT_THREADS
     if isinstance(raw_threads, bool) or not isinstance(raw_threads, int):
-        raise ValueError(f"Invalid threads value {raw_threads!r}: must be an integer between {MIN_THREADS} and {MAX_THREADS}.")
+        raise ValueError(L(f"无效的线程数 {raw_threads!r}：必须是 {MIN_THREADS} 到 {MAX_THREADS} 之间的整数。", f"Invalid threads value {raw_threads!r}: must be an integer between {MIN_THREADS} and {MAX_THREADS}."))
     if raw_threads < MIN_THREADS or raw_threads > MAX_THREADS:
-        raise ValueError(f"Out-of-range threads value {raw_threads}: must be between {MIN_THREADS} and {MAX_THREADS}.")
+        raise ValueError(L(f"线程数超出范围 {raw_threads}：必须在 {MIN_THREADS} 到 {MAX_THREADS} 之间。", f"Out-of-range threads value {raw_threads}: must be between {MIN_THREADS} and {MAX_THREADS}."))
     return raw_threads
 
 
@@ -580,7 +645,7 @@ def handle_get_jobs() -> dict[str, Any]:
         jobs_out.append({
             "job_id": jid,
             "pid": pid,
-            "title": str(data.get("title") or "Video"),
+            "title": str(data.get("title") or L("视频", "Video")),
             "quality": str(data.get("quality") or "best"),
             "status": status,
             "percent": round(pct, 1),
@@ -687,7 +752,7 @@ def handle_cancel_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
     raw_id = msg.get("job_id") if "job_id" in msg else msg.get("jobId")
     job_id = str(raw_id or "").strip()
     if not JOB_ID_RE.match(job_id):
-        return {"ok": False, "error": "Invalid job_id."}
+        return {"ok": False, "error": L("无效的任务 ID。", "Invalid job_id.")}
 
     live_jobs_dir = get_live_jobs_dir()
     job_path = os.path.join(live_jobs_dir, f"{job_id}.json")
@@ -760,7 +825,7 @@ def handle_cancel_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
         "speed": "",
         "eta": "",
         "size": str(data.get("size") or ""),
-        "error": "Cancelled by user",
+        "error": L("用户已取消", "Cancelled by user"),
         "download_dir": download_dir,
         "output_dir": output_dir,
         "tracked_files": [],
@@ -770,7 +835,7 @@ def handle_cancel_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
     try:
         write_live_job_atomic(live_jobs_dir, job_id, updated)
     except OSError as exc:
-        return {"ok": False, "error": f"Failed to update cancelled job status: {exc}"}
+        return {"ok": False, "error": L(f"更新已取消任务状态失败：{exc}", f"Failed to update cancelled job status: {exc}")}
 
     return {"ok": True, "job_id": job_id, "title": title, "status": "cancelled"}
 
@@ -881,7 +946,7 @@ def handle_dismiss_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
     raw_id = msg.get("job_id") if "job_id" in msg else msg.get("jobId")
     job_id = str(raw_id or "").strip()
     if not JOB_ID_RE.match(job_id):
-        return {"ok": False, "error": "Invalid job_id."}
+        return {"ok": False, "error": L("无效的任务 ID。", "Invalid job_id.")}
 
     live_jobs_dir = get_live_jobs_dir()
     job_path = os.path.join(live_jobs_dir, f"{job_id}.json")
@@ -923,22 +988,22 @@ def handle_resume_job(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
     raw_id = msg.get("jobId") if "jobId" in msg else msg.get("job_id")
     job_id = str(raw_id or "").strip()
     if not JOB_ID_RE.match(job_id):
-        return {"ok": False, "error": "Invalid job_id."}
+        return {"ok": False, "error": L("无效的任务 ID。", "Invalid job_id.")}
 
     jobs_root = get_jobs_root()
     live_jobs_dir = get_live_jobs_dir()
     job_dir = os.path.join(jobs_root, job_id)
     job_json_path = os.path.join(job_dir, "job.json")
     if not os.path.isfile(job_json_path):
-        return {"ok": False, "error": "Saved job specification not found; cannot resume."}
+        return {"ok": False, "error": L("未找到已保存的任务信息，无法继续。", "Saved job specification not found; cannot resume.")}
 
     try:
         with open(job_json_path, "r", encoding="utf-8") as f:
             job_spec = json.load(f)
         if not isinstance(job_spec, dict):
-            return {"ok": False, "error": "Invalid saved job specification."}
+            return {"ok": False, "error": L("已保存的任务信息无效。", "Invalid saved job specification.")}
     except Exception as exc:
-        return {"ok": False, "error": f"Failed to read saved job specification: {exc}"}
+        return {"ok": False, "error": L(f"读取已保存的任务信息失败：{exc}", f"Failed to read saved job specification: {exc}")}
 
     if msg.get("threads") is not None:
         validated_threads = validate_threads(msg.get("threads"))
@@ -1175,7 +1240,7 @@ def spawn_detached_runner(job_id: str, cfg: dict[str, Any]) -> tuple[str, int]:
             except OSError:
                 continue
 
-        raise RuntimeError("Failed to launch silent runner.py background process.")
+        raise RuntimeError(L("启动后台 runner.py 进程失败。", "Failed to launch silent runner.py background process."))
 
     # Note: ZERO user-controlled strings, URLs, or semicolons are passed on argv!
     proc = subprocess.Popen(cmd, **popen_kwargs)
@@ -1188,7 +1253,7 @@ def spawn_detached_runner(job_id: str, cfg: dict[str, Any]) -> tuple[str, int]:
 def probe_available_heights(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     yt_dlp_exe = resolve_binary("yt-dlp", cfg)
     if not yt_dlp_exe:
-        return {"ok": False, "error": "yt-dlp executable not found."}
+        return {"ok": False, "error": L("未找到 yt-dlp 可执行文件。", "yt-dlp executable not found.")}
 
     target_url = validate_http_url(msg.get("targetUrl"), allow_empty=False)
     referer = validate_http_url(msg.get("referer"), allow_empty=True)
@@ -1281,7 +1346,7 @@ def probe_available_heights(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[st
             "title": clean_header_value(info.get("title", ""), max_len=200),
         }
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "Resolution probe timed out after 25s."}
+        return {"ok": False, "error": L("分辨率探测超时（25 秒）。", "Resolution probe timed out after 25s.")}
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:240]}
     finally:
@@ -1298,6 +1363,11 @@ def open_native_folder_dialog(initial_dir: str) -> str | None:
     System.Windows.Forms.FolderBrowserDialog if tkinter is unavailable.
     """
     init_dir = initial_dir if (initial_dir and os.path.isdir(initial_dir)) else os.path.expanduser("~")
+    picker_title = (
+        "选择 MyDvid 下载文件夹"
+        if is_chinese_system_locale()
+        else "Select MyDvid Download Folder"
+    )
 
     try:
         import tkinter as tk
@@ -1311,7 +1381,7 @@ def open_native_folder_dialog(initial_dir: str) -> str | None:
             root.focus_force()
             selected = filedialog.askdirectory(
                 parent=root,
-                title="Select MyDvid Download Folder",
+                title=picker_title,
                 initialdir=init_dir,
                 mustexist=True,
             )
@@ -1325,11 +1395,12 @@ def open_native_folder_dialog(initial_dir: str) -> str | None:
         pass
 
     if os.name == "nt":
+        desc_line = "$dlg.Description = '%s'; " % picker_title.replace("'", "''")
         ps_script = (
             "Add-Type -AssemblyName System.Windows.Forms; "
             "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$dlg.Description = 'Select MyDvid Download Folder'; "
-            "$dlg.UseDescriptionForTitle = $true; "
+            + desc_line
+            + "$dlg.UseDescriptionForTitle = $true; "
             "if ($env:MYDVID_INIT_DIR -and (Test-Path -LiteralPath $env:MYDVID_INIT_DIR)) { "
             "  $dlg.SelectedPath = $env:MYDVID_INIT_DIR "
             "}; "
@@ -1370,7 +1441,7 @@ def handle_pick_folder(cfg: dict[str, Any]) -> dict[str, Any]:
     normalized = validate_directory_path(selected)
     ensure_not_internal_dir(normalized, cfg)
     if not os.path.isdir(normalized):
-        return {"ok": False, "error": f"Selected path is not an existing directory: {normalized}"}
+        return {"ok": False, "error": L(f"所选路径不是有效目录：{normalized}", f"Selected path is not an existing directory: {normalized}")}
 
     raw_cfg = load_raw_config()
     raw_cfg["download_dir"] = normalized
@@ -1558,13 +1629,13 @@ def handle_open_folder(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
     target_dir = resolve_download_dir(cfg, override_dir=override_dir)
     os.makedirs(target_dir, exist_ok=True)
     if not os.path.isdir(target_dir):
-        return {"ok": False, "error": f"Download directory does not exist: {target_dir}"}
+        return {"ok": False, "error": L(f"下载目录不存在：{target_dir}", f"Download directory does not exist: {target_dir}")}
 
     if os.name == "nt":
         if not _launch_explorer_detached(target_dir, select_file=False):
             os.startfile(target_dir)
     else:
-        return {"ok": False, "error": "open_folder is supported on Windows only."}
+        return {"ok": False, "error": L("open_folder 仅在 Windows 上受支持。", "open_folder is supported on Windows only.")}
 
     return {"ok": True, "path": target_dir}
 
@@ -1698,7 +1769,7 @@ def handle_update_tools(cfg: dict[str, Any]) -> dict[str, Any]:
     if _has_active_download_job(cfg):
         return {
             "ok": False,
-            "error": "Cannot update tools while a download is in progress.",
+            "error": L("有下载正在进行，无法更新工具。", "Cannot update tools while a download is in progress."),
         }
 
     before = _query_tools_status(cfg)
@@ -1870,10 +1941,10 @@ def _safe_extract_zip(zip_path: str, extract_dir: str) -> None:
         for member in zf.infolist():
             member_name = member.filename
             if not member_name or member_name.startswith(("/", "\\")):
-                raise ValueError(f"Unsafe archive entry: {member_name!r}")
+                raise ValueError(L(f"不安全的压缩包条目：{member_name!r}", f"Unsafe archive entry: {member_name!r}"))
             target_path = os.path.abspath(os.path.join(abs_extract, member_name))
             if target_path != abs_extract and not target_path.startswith(abs_extract + os.sep):
-                raise ValueError(f"Path traversal in archive entry: {member_name!r}")
+                raise ValueError(L(f"压缩包条目存在路径穿越：{member_name!r}", f"Path traversal in archive entry: {member_name!r}"))
             zf.extract(member, abs_extract)
 
 
@@ -1892,23 +1963,23 @@ def apply_update_from_zip(zip_path: str, install_root: str, extract_parent_dir: 
         try:
             _safe_extract_zip(zip_path, extract_dir)
         except Exception:
-            return {"ok": False, "error": "Invalid update archive structure"}
+            return {"ok": False, "error": L("更新压缩包结构无效", "Invalid update archive structure")}
 
         archive_root = _find_update_archive_root(extract_dir)
         if not archive_root:
-            return {"ok": False, "error": "Invalid update archive structure"}
+            return {"ok": False, "error": L("更新压缩包结构无效", "Invalid update archive structure")}
 
         manifest_src = os.path.join(archive_root, "extension", "manifest.json")
         if not os.path.isfile(manifest_src):
-            return {"ok": False, "error": "Invalid update archive structure"}
+            return {"ok": False, "error": L("更新压缩包结构无效", "Invalid update archive structure")}
 
         try:
             with open(manifest_src, "r", encoding="utf-8") as mf:
                 manifest_obj = json.load(mf)
             if not isinstance(manifest_obj, dict) or not str(manifest_obj.get("version") or "").strip():
-                return {"ok": False, "error": "Invalid update archive structure"}
+                return {"ok": False, "error": L("更新压缩包结构无效", "Invalid update archive structure")}
         except Exception:
-            return {"ok": False, "error": "Invalid update archive structure"}
+            return {"ok": False, "error": L("更新压缩包结构无效", "Invalid update archive structure")}
 
         abs_install = os.path.abspath(install_root)
         for root, dirnames, filenames in os.walk(archive_root):
@@ -1962,7 +2033,7 @@ def handle_self_update(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
     if _has_active_download_job(cfg):
         return {
             "ok": False,
-            "error": "Cannot update extension while a download is in progress.",
+            "error": L("有下载正在进行，无法更新扩展。", "Cannot update extension while a download is in progress."),
         }
 
     raw_url = msg.get("zip_url") if "zip_url" in msg else msg.get("zipUrl")
@@ -1974,7 +2045,7 @@ def handle_self_update(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
         host_lower = (parsed.hostname or "").lower()
         unquoted_path = urllib.parse.unquote(parsed.path or "")
         if ".." in (parsed.path or "") or "\\" in (parsed.path or "") or ".." in unquoted_path or "\\" in unquoted_path:
-            return {"ok": False, "error": "Invalid update archive URL path."}
+            return {"ok": False, "error": L("更新压缩包地址路径无效。", "Invalid update archive URL path.")}
         path_lower = unquoted_path.lower()
         repo_slug = GITHUB_UPDATE_REPO.lower()
         allowed_repo_url = (
@@ -1983,7 +2054,7 @@ def handle_self_update(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             or (host_lower == "codeload.github.com" and path_lower.startswith(f"/{repo_slug}/"))
         )
         if parsed.scheme.lower() != "https" or not allowed_repo_url:
-            return {"ok": False, "error": f"Update URL must belong to https://github.com/{GITHUB_UPDATE_REPO}."}
+            return {"ok": False, "error": L(f"更新地址必须属于 https://github.com/{GITHUB_UPDATE_REPO}。", f"Update URL must belong to https://github.com/{GITHUB_UPDATE_REPO}.")}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2003,7 +2074,7 @@ def handle_self_update(msg: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
 
         result = apply_update_from_zip(zip_path, install_root, extract_parent_dir=tmp_root)
     except Exception as exc:
-        result = {"ok": False, "error": f"Update failed: {str(exc)[:220]}"}
+        result = {"ok": False, "error": L(f"更新失败：{str(exc)[:220]}", f"Update failed: {str(exc)[:220]}")}
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
@@ -2036,7 +2107,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
         if missing:
             return {
                 "ok": False,
-                "error": f"Missing required binaries in PATH: {', '.join(missing)}",
+                "error": L(f"PATH 中缺少必需的组件：{', '.join(missing)}", f"Missing required binaries in PATH: {', '.join(missing)}"),
             }
         return {
             "ok": True,
@@ -2251,7 +2322,7 @@ def handle_request(msg: dict[str, Any]) -> dict[str, Any]:
             "jsRuntime": detect_js_runtime(cfg),
         }
 
-    return {"ok": False, "error": f"Unknown action: {action!r}"}
+    return {"ok": False, "error": L(f"未知操作：{action!r}", f"Unknown action: {action!r}")}
 
 
 def main() -> int:

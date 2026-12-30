@@ -10,6 +10,7 @@
  */
 export const IS_CWS_BUILD = false;
 
+// Raw English string; wrap with t(...) at display sites so language switching works live.
 export const CWS_YOUTUBE_POLICY_NOTICE = "YouTube downloads are disabled in the Store Edition";
 
 /**

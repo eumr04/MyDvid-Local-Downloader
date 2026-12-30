@@ -1,5 +1,7 @@
 # MyDvid Local Downloader
 
+English | [简体中文](README.zh-CN.md)
+
 **100% Local, Zero-Telemetry HLS/DASH & Platform Video Downloader for Windows**  
 Powered by a Manifest V3 Chromium Extension + Native Messaging (`com.mydvid.host`) + `yt-dlp` + `FFmpeg`.
 

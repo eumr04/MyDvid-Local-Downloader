@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Removes the MyDvid Native Messaging Host registration from Brave, Chrome, and Edge,
     and cleans up generated host files and temporary job cache.
@@ -8,6 +8,17 @@
 param()
 
 $ErrorActionPreference = "Stop"
+
+# Follow Windows UI language automatically (zh* -> Chinese, otherwise English)
+$IsZhLocale = $false
+try {
+    $IsZhLocale = ((Get-UICulture).Name -match '^zh')
+} catch {}
+function L([string]$zh, [string]$en) {
+    if ($IsZhLocale) { return $zh }
+    return $en
+}
+
 $HostName = "com.mydvid.host"
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $NativeManifestPath = Join-Path $RootDir "native_host\$HostName.json"
@@ -23,29 +34,29 @@ $LocalCachePaths = @(
 )
 $MyDvidBinDir = (Join-Path $env:LOCALAPPDATA "MyDvid\bin").Trim().TrimEnd("\")
 
-Write-Host "Removing MyDvid Native Messaging Host registration..." -ForegroundColor Cyan
+Write-Host (L "正在移除 MyDvid 原生消息宿主注册..." "Removing MyDvid Native Messaging Host registration...") -ForegroundColor Cyan
 
 foreach ($RegPath in $RegistryPaths) {
     if (Test-Path -Path $RegPath) {
         Remove-Item -Path $RegPath -Recurse -Force
-        Write-Host "  [OK] Removed registry key: $RegPath" -ForegroundColor Green
+        Write-Host (L "  [完成] 已移除注册表项：$RegPath" "  [OK] Removed registry key: $RegPath") -ForegroundColor Green
     }
     else {
-        Write-Host "  [INFO] Registry key not present: $RegPath" -ForegroundColor DarkGray
+        Write-Host (L "  [信息] 注册表项不存在：$RegPath" "  [INFO] Registry key not present: $RegPath") -ForegroundColor DarkGray
     }
 }
 
 foreach ($GeneratedFile in @($NativeManifestPath, $HostBatPath)) {
     if (Test-Path -LiteralPath $GeneratedFile) {
         Remove-Item -LiteralPath $GeneratedFile -Force
-        Write-Host "  [OK] Removed generated file: $GeneratedFile" -ForegroundColor Green
+        Write-Host (L "  [完成] 已移除生成的文件：$GeneratedFile" "  [OK] Removed generated file: $GeneratedFile") -ForegroundColor Green
     }
 }
 
 foreach ($CacheDir in $LocalCachePaths) {
     if (Test-Path -LiteralPath $CacheDir) {
         Remove-Item -LiteralPath $CacheDir -Recurse -Force
-        Write-Host "  [OK] Cleaned local data directory: $CacheDir" -ForegroundColor Green
+        Write-Host (L "  [完成] 已清理本地数据目录：$CacheDir" "  [OK] Cleaned local data directory: $CacheDir") -ForegroundColor Green
     }
 }
 
@@ -74,7 +85,7 @@ if ($EnvKey) {
                 else {
                     $EnvKey.DeleteValue("Path", $false)
                 }
-                Write-Host "  [OK] Removed $MyDvidBinDir from User Path" -ForegroundColor Green
+                Write-Host (L "  [完成] 已从用户 Path 中移除 $MyDvidBinDir" "  [OK] Removed $MyDvidBinDir from User Path") -ForegroundColor Green
             }
         }
     }
@@ -102,9 +113,9 @@ public static extern System.IntPtr SendMessageTimeout(
             [void][MyDvid.Win32Env]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 0x0002, 5000, [ref]$Result)
         }
         catch {
-            Write-Host "  [WARN] Could not broadcast WM_SETTINGCHANGE: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host (L "  [警告] 无法广播 WM_SETTINGCHANGE 消息：$($_.Exception.Message)" "  [WARN] Could not broadcast WM_SETTINGCHANGE: $($_.Exception.Message)") -ForegroundColor Yellow
         }
     }
 }
 
-Write-Host "Uninstall complete. You can also remove the extension from brave://extensions." -ForegroundColor Green
+Write-Host (L "卸载完成。您还可以在 brave://extensions 中移除该扩展。" "Uninstall complete. You can also remove the extension from brave://extensions.") -ForegroundColor Green
