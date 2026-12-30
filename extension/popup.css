@@ -214,6 +214,31 @@ body {
   gap: 10px;
 }
 
+.setting-language-row {
+  padding: 6px 8px;
+  background: rgba(16, 185, 129, 0.05);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  border-radius: 7px;
+}
+
+.setting-language-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.setting-language-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+  display: block;
+}
+
+.setting-language-select {
+  direction: ltr;
+}
+
 .setting-text {
   display: flex;
   flex-direction: column;
@@ -638,6 +663,11 @@ body {
 
 .select-input:focus {
   border-color: var(--accent);
+}
+
+.select-input:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
 }
 
 .quality-dropdown {
